@@ -955,6 +955,7 @@ const FX_MANUAL_KEY = nsKey("iexpense_fx_manual");
 let sel = {cat:null, pay:null};
 let entries = load();
 let editIndex = null;
+let editId = null; // the id of the entry being edited; the position can move if a sync reorders the list
 let formType = "expense";
 let nwSel = {cat:null, currency:PRIMARY_CUR};
 let nwEntries = loadNW();
@@ -987,7 +988,7 @@ function nwSetFilter(suffix, kind, value){
 function load(){ try{ return JSON.parse(localStorage.getItem(LS_KEY)||"[]"); }catch(e){ return []; } }
 function genId(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,8); }
 function ensureIds(){ entries.forEach(e=>{ if(!e.id) e.id=genId(); }); }
-function persist(){ ensureIds(); try{ localStorage.setItem(LS_KEY, JSON.stringify(entries)); }catch(e){} }
+function persist(){ ensureIds(); try{ localStorage.setItem(LS_KEY, JSON.stringify(entries)); return true; }catch(e){ try{ toast("Couldn't save on this phone (storage full?) — make a backup now","var(--red)"); }catch(_){} return false; } }
 persist(); // backfill ids on any pre-existing data
 function loadNW(){
   try{
@@ -1402,7 +1403,7 @@ function renderList(){
   const todays = entries.map((e,idx)=>({e,idx})).filter(o=>o.e.date===today).reverse();
   todays.forEach(({e,idx})=>{
     const isIncome = e.type==="income";
-    const d=document.createElement("div"); d.className="entry"+(isIncome?" income":"")+(idx===editIndex?" editing":"");
+    const d=document.createElement("div"); d.className="entry"+(isIncome?" income":"")+((editId!==null ? e.id===editId : idx===editIndex)?" editing":"");
     const sign = isIncome ? "+" : "";
     d.innerHTML=`<div><div class="cat">${catIcon(e.category)}${e.category}</div><div class="sub">${e.date} · ${e.store||"—"}${!isIncome && e.payment?" · "+e.payment:""}${e.note?" · "+e.note:""}</div></div>
       <div style="display:flex;align-items:center"><span class="amt">${sign}${fmtUSD(Number(e.amount))}</span><button class="del" onclick="delEntry(${idx},event)">✕</button></div>`;
@@ -1437,12 +1438,17 @@ async function saveEntry(){
   }
 
   const candidate = { date:document.getElementById("fDate").value||todayStr(), type:formType, category:sel.cat, amount:Math.round(amt*100)/100,
-    store:document.getElementById("fStore").value.trim(), payment:formType==="expense" ? (sel.pay||"") : "", note:document.getElementById("fNote").value.trim() };
+    store:document.getElementById("fStore").value.trim(), payment:formType==="expense" ? (sel.pay||"") : "", note:document.getElementById("fNote").value.trim(), updatedAt:Date.now() };
   if(candidate.date > todayStr()){ toast("Date can't be in the future","var(--red)"); return; }
 
   const dupMsg = formType==="income"
     ? "Possible duplicate: same date, category, amount and source already logged. Save anyway?"
     : "Possible duplicate: same date, category, amount and store already logged. Save anyway?";
+  if(editId!==null){
+    // a background sync may have reordered the list since the form opened
+    editIndex = entries.findIndex(e=>e.id===editId);
+    if(editIndex<0){ toast("That entry was removed on another device","var(--red)"); resetForm(); return; }
+  }
   if(isDuplicate(candidate, editIndex) && !confirm(dupMsg)) return;
 
   if(candidate.store) unhideChip(candidate.store);
@@ -1453,14 +1459,12 @@ async function saveEntry(){
     if(!confirm("Update this entry?")) return;
     targetId = entries[editIndex].id;
     entries[editIndex] = { ...entries[editIndex], ...candidate };
-    persist();
-    toast("Updated ✓");
+    if(persist()) toast("Updated ✓");
   } else {
     targetId = genId();
     const badgesBefore = earnedBadgeIds();
     entries.push({ ...candidate, id:targetId });
-    persist();
-    celebrate(badgesBefore, "Saved ✓");
+    if(persist()) celebrate(badgesBefore, "Saved ✓");
   }
   resetForm();
   showMainTab("dashboard");
@@ -1475,13 +1479,14 @@ async function saveEntry(){
       });
       setCloudStatus(true);
     }catch(err){
+      markSyncPending();
       setCloudStatus(false, "Saved locally — will retry syncing automatically");
     }
   }
 }
 
 function resetForm(){
-  editIndex=null;
+  editIndex=null; editId=null;
   document.getElementById("fAmount").value=""; document.getElementById("fStore").value=""; document.getElementById("fNote").value="";
   document.getElementById("cancelEditBtn").style.display="none";
   setFormType("expense");
@@ -1494,7 +1499,7 @@ async function delEntry(i,evt){
   const idToDelete = entries[i].id;
   entries.splice(i,1); persist();
   addDeletedIds(DELETED_IDS_KEY, [idToDelete]);
-  if(editIndex===i) cancelEdit();
+  if(editId!==null && editId===idToDelete) cancelEdit();
   else renderList();
 
   if(cloudCfg){
@@ -1502,6 +1507,7 @@ async function delEntry(i,evt){
       await cloudSyncMutation(remote=>remote.filter(e=>e.id!==idToDelete));
       setCloudStatus(true);
     }catch(err){
+      markSyncPending();
       setCloudStatus(false, "Deleted locally — will retry syncing automatically");
     }
   }
@@ -1509,7 +1515,7 @@ async function delEntry(i,evt){
 
 function editEntry(i){
   const e=entries[i];
-  editIndex=i;
+  editIndex=i; editId=e.id||null;
   setFormType(e.type||"expense");
   document.getElementById("fDate").value=e.date;
   document.getElementById("fAmount").value=e.amount;
@@ -2669,6 +2675,10 @@ function sanitizeHtml(str){ if(!str)return ""; const div=document.createElement(
 function utf8ToB64(str){ return btoa(unescape(encodeURIComponent(str))); }
 function b64ToUtf8(str){ return decodeURIComponent(escape(atob(str.replace(/\n/g,"")))); }
 function cloudApiUrl(cfg, filename){ return `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${filename||"entries.json"}`; }
+const SYNC_PENDING_KEY = nsKey("iexpense_sync_pending_v1");
+function markSyncPending(){ try{ localStorage.setItem(SYNC_PENDING_KEY, "1"); }catch(e){} }
+function clearSyncPending(){ try{ localStorage.removeItem(SYNC_PENDING_KEY); }catch(e){} }
+function syncPending(){ try{ return localStorage.getItem(SYNC_PENDING_KEY)==="1"; }catch(e){ return false; } }
 function mergeKey(e){ return e.id || [(e.type||"expense"),e.date,e.category,e.amount,e.store,e.note].join("|"); }
 
 // entries.json is a plain array, but networth.json / insurance.json are
@@ -2774,11 +2784,22 @@ function setCloudStatus(ok, msg){
   else { el.textContent = msg || "Cloud sync error"; el.className="cloud-status off"; }
 }
 
+// Remote copy wins for the same entry, unless the local copy was edited
+// more recently (updatedAt). That keeps an edit made offline, or one whose
+// sync failed, from being overwritten by the older cloud copy.
+// unionMerge.localWon counts how many local edits replaced the cloud copy.
 function unionMerge(remote, local, deletedIds){
   const deleted = deletedIds && deletedIds.length ? new Set(deletedIds) : null;
-  const seen = new Set(remote.map(mergeKey));
+  const pos = new Map();
   let out = [...remote];
-  local.forEach(e=>{ const k=mergeKey(e); if(!seen.has(k)){ out.push(e); seen.add(k); } });
+  out.forEach((e,i)=>pos.set(mergeKey(e), i));
+  unionMerge.localWon = 0;
+  local.forEach(e=>{
+    const k=mergeKey(e);
+    if(!pos.has(k)){ pos.set(k, out.length); out.push(e); return; }
+    const i=pos.get(k), r=out[i];
+    if((Number(e.updatedAt)||0) > (Number(r.updatedAt)||0)){ out[i]=e; unionMerge.localWon++; }
+  });
   if(deleted) out = out.filter(e=>!deleted.has(e.id));
   return out;
 }
@@ -2856,8 +2877,10 @@ async function cloudSyncNow(){
   toast("Syncing…","var(--amber)");
   try{
     const merged = await cloudSyncMutation(remote=>unionMerge(remote, entries, loadDeletedIds(DELETED_IDS_KEY)));
-    entries = merged; persist(); renderList();
-    toast("Synced ✓");
+    // re-merge: keeps anything saved on this phone while the upload was running
+    entries = unionMerge(merged, entries, loadDeletedIds(DELETED_IDS_KEY));
+    if(persist()) toast("Synced ✓");
+    renderList(); clearSyncPending();
     setCloudStatus(true);
   }catch(err){
     toast("Sync failed: "+err.message,"var(--red)");
@@ -2915,18 +2938,24 @@ function cloudDisconnect(){
   toast("Disconnected — saving on this device only","var(--amber)");
 }
 
+let cloudPullBusy = false;
 async function cloudPullOnLoad(){
+  if(cloudPullBusy) return;
+  cloudPullBusy = true;
+  try{ await cloudPullOnLoadInner(); } finally { cloudPullBusy = false; }
+}
+async function cloudPullOnLoadInner(){
   let needsPushBack = false;
   try{
     const { entries: remote } = await cloudFetchRemote(cloudCfg);
     const deletedIds = loadDeletedIds(DELETED_IDS_KEY);
     const merged = unionMerge(remote, entries, deletedIds);
-    const hadLocalOnly = merged.length > remote.length;
+    const hadLocalOnly = merged.length > remote.length || unionMerge.localWon > 0 || syncPending();
     // a tombstoned id still on the remote copy means some earlier delete
     // never made it back to the cloud — push the cleaned-up list up so the
     // remote side converges instead of quietly resurrecting it on our next pull
     const remoteHadDeleted = deletedIds.length && remote.some(e=>deletedIds.includes(e.id));
-    entries = merged; persist(); renderList();
+    entries = unionMerge(merged, entries, deletedIds); persist(); renderList();
     setCloudStatus(true);
     if(hadLocalOnly || remoteHadDeleted) needsPushBack = true;
   }catch(err){
@@ -2969,7 +2998,7 @@ async function cloudPullOnLoad(){
     insSnapshots = insMerged;
     persistIns(); renderInsItemList();
   }catch(err){ /* best-effort */ }
-  if(needsPushBack) cloudSyncNow();
+  if(needsPushBack) await cloudSyncNow();
 }
 
 function showNetWorth(){
@@ -4499,6 +4528,8 @@ if(cloudCfg){
 document.addEventListener("visibilitychange", ()=>{
   if(document.visibilityState==="visible" && cloudCfg) cloudPullOnLoad();
 });
+// when the phone gets signal back, push anything that failed to sync earlier
+window.addEventListener("online", ()=>{ if(cloudCfg && syncPending()) cloudPullOnLoad(); });
 // Backup/Export options now visible on both prod and dev
 // Note: dev has Cloud Sync AND local backup for complete data protection
 (function initTheme(){
