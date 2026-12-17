@@ -9,6 +9,8 @@ them into chat, email or this repo.
 2. Workers & Pages > Create > Import a repository > connect GitHub > pick **iExpenseApps**.
 3. Set: Project name **ifinwell-bank**, Git branch **bank-link**, Root directory **cloudflare**.
    Leave Build command empty and Deploy command as `npx wrangler deploy`. Deploy.
+   (The import screen may not offer a branch. If so, set Path to `/cloudflare`, deploy,
+   then Settings > Builds > Production branch > **bank-link** and save.)
 
 ## 2. Turn on sign-in (only your email gets in)
 1. Open the ifinwell-bank Worker > Settings > Domains & Routes.
