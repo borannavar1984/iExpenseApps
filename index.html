@@ -162,6 +162,10 @@
   .settings-env{padding:3px 10px;border-radius:999px;background:var(--card2);border:1px solid var(--border);font-weight:700;letter-spacing:.4px;text-transform:uppercase;font-size:10.5px}
   .settings-env.dev{color:var(--amber);border-color:color-mix(in srgb, var(--amber) 40%, var(--border))}
   .dash-month{display:flex;gap:8px;align-items:center;margin-bottom:14px}
+  .srch-box{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+  .srch-box input,.srch-box select{width:100%;box-sizing:border-box;background:var(--card);border:1px solid var(--border);color:var(--text);border-radius:16px;padding:12px;font-size:16px}
+  .srch-row{display:flex;gap:8px}
+  .srch-row select{flex:1}
   .dash-month select{flex:1;background:var(--card);border:1px solid var(--border);color:var(--text);border-radius:16px;padding:12px;font-size:15px}
   .dash-total{font-size:28px;font-weight:700;margin-bottom:18px}
   .dash-row{margin-bottom:10px}
@@ -562,6 +566,7 @@
 <div id="dashboardView" style="display:none">
   <div class="dash-tabs">
     <button class="sel" id="dashTodayBtn" onclick="showDashTab('today')">🏠 Home</button>
+    <button id="dashSearchBtn" onclick="showDashTab('search')">🔍 Search</button>
     <button id="dashMonthlyBtn" onclick="showDashTab('monthly')">Monthly Detail</button>
     <button id="dashOverviewBtn" onclick="showDashTab('overview')">Summary</button>
     <button id="dashNetWorthBtn" onclick="showDashTab('networth')">Net Worth</button>
@@ -569,6 +574,30 @@
   </div>
 
   <div id="dashTodayView"></div>
+
+  <div id="dashSearchView" style="display:none">
+    <div class="srch-box">
+      <input id="srchText" type="search" placeholder="Search store, note or category" aria-label="Search entries" autocomplete="off" oninput="renderSearchSoon()">
+      <div class="srch-row">
+        <select id="srchPeriod" aria-label="Time period" onchange="renderSearch()">
+          <option value="month">This month</option>
+          <option value="3m">Last 3 months</option>
+          <option value="year" selected>This year</option>
+          <option value="lastyear">Last year</option>
+          <option value="all">All time</option>
+        </select>
+        <select id="srchType" aria-label="Expense or income" onchange="renderSearch()">
+          <option value="expense" selected>Expenses</option>
+          <option value="income">Income</option>
+          <option value="all">Both</option>
+        </select>
+      </div>
+      <select id="srchCat" aria-label="Category" onchange="renderSearch()"></select>
+    </div>
+    <div class="cards" id="srchCards"></div>
+    <div class="dtable-wrap" id="srchStoresWrap"><div class="tw-head">Top places</div><div id="srchStores"></div></div>
+    <div class="dtable-wrap"><div class="tw-head" id="srchListHead">Entries</div><div id="srchList"></div></div>
+  </div>
 
   <div id="dashMonthlyView" style="display:none">
     <div class="dash-month">
@@ -2881,6 +2910,7 @@ async function cloudSyncNow(){
     entries = unionMerge(merged, entries, loadDeletedIds(DELETED_IDS_KEY));
     if(persist()) toast("Synced ✓");
     renderList(); clearSyncPending();
+    if(document.getElementById("dashboardView").style.display !== "none") renderDashboard();
     setCloudStatus(true);
   }catch(err){
     toast("Sync failed: "+err.message,"var(--red)");
@@ -2956,6 +2986,8 @@ async function cloudPullOnLoadInner(){
     // remote side converges instead of quietly resurrecting it on our next pull
     const remoteHadDeleted = deletedIds.length && remote.some(e=>deletedIds.includes(e.id));
     entries = unionMerge(merged, entries, deletedIds); persist(); renderList();
+    // dashboard rows hold list positions; redraw so a tap opens the right entry
+    if(document.getElementById("dashboardView").style.display !== "none") renderDashboard();
     setCloudStatus(true);
     if(hadLocalOnly || remoteHadDeleted) needsPushBack = true;
   }catch(err){
@@ -3205,6 +3237,8 @@ function showDashTab(tab){
   document.getElementById("dashTodayBtn").classList.toggle("sel", tab==="today");
   document.getElementById("dashOverviewView").style.display = tab==="overview" ? "" : "none";
   document.getElementById("dashMonthlyView").style.display = tab==="monthly" ? "" : "none";
+  document.getElementById("dashSearchView").style.display = tab==="search" ? "" : "none";
+  document.getElementById("dashSearchBtn").classList.toggle("sel", tab==="search");
   document.getElementById("dashNetWorthView").style.display = tab==="networth" ? "block" : "none";
   document.getElementById("dashCoverageView").style.display = tab==="coverage" ? "" : "none";
   document.getElementById("dashOverviewBtn").classList.toggle("sel", tab==="overview");
@@ -3214,6 +3248,7 @@ function showDashTab(tab){
   if(tab==="today") renderHome();
   else if(tab==="overview") renderOverview();
   else if(tab==="monthly") renderMonthlyDetail();
+  else if(tab==="search") renderSearch();
   else if(tab==="coverage") renderDashCoverage();
   else renderDashNetWorth();
 }
@@ -3235,6 +3270,7 @@ function renderDashboard(){
   if(document.getElementById("dashTodayView").style.display !== "none") renderHome();
   else if(document.getElementById("dashOverviewView").style.display !== "none") renderOverview();
   else if(document.getElementById("dashMonthlyView").style.display !== "none") renderMonthlyDetail();
+  else if(document.getElementById("dashSearchView").style.display !== "none") renderSearch();
   else if(document.getElementById("dashCoverageView").style.display !== "none") renderDashCoverage();
   else renderDashNetWorth();
 }
@@ -3397,6 +3433,51 @@ function renderMonthlyDetail(){
   document.getElementById("monExpenseTable").innerHTML = expenses.length ? `<table><thead><tr><th>Date</th><th>Item / Merchant</th><th>Category</th><th>Amount</th><th></th></tr></thead><tbody>
     ${expenses.map(o=>`<tr class="entry-row" onclick="editFromDashboard(${o.idx})"><td>${o.e.date}</td><td>${o.e.store||"—"}</td><td>${catIcon(o.e.category)}${o.e.category}</td><td>${fmtUSD(Number(o.e.amount))}</td><td><button class="row-del" onclick="deleteFromDashboard(${o.idx},event)">✕</button></td></tr>`).join("")}
   </tbody></table>` : `<div class="dash-empty">💸 No expenses logged for this month</div>`;
+}
+
+// ---- Search: find any entry by store, note or category, over a period ----
+let srchTimer=null;
+function renderSearchSoon(){ clearTimeout(srchTimer); srchTimer=setTimeout(renderSearch,150); }
+function srchRange(period){
+  const t=todayStr(), y=Number(t.slice(0,4)), m=t.slice(0,7);
+  if(period==="month") return [m+"-01", t];
+  if(period==="3m"){ const d=new Date(y, Number(t.slice(5,7))-3, 1); return [d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-01", t]; }
+  if(period==="year") return [y+"-01-01", t];
+  if(period==="lastyear") return [(y-1)+"-01-01", (y-1)+"-12-31"];
+  return ["", "9999-12-31"];
+}
+function renderSearch(){
+  const catSel=document.getElementById("srchCat");
+  const typeVal=document.getElementById("srchType").value;
+  const cats = typeVal==="income" ? INC_CATS : typeVal==="expense" ? EXP_CATS : [...EXP_CATS, ...INC_CATS.filter(c=>!EXP_CATS.includes(c))];
+  const prevCat=catSel.value;
+  catSel.innerHTML = `<option value="">All categories</option>` + cats.map(c=>`<option value="${escH(c)}">${escH(catIcon(c)+c)}</option>`).join("");
+  catSel.value = cats.includes(prevCat) ? prevCat : "";
+  const q=document.getElementById("srchText").value.trim().toLowerCase();
+  const cat=catSel.value;
+  const [from,to]=srchRange(document.getElementById("srchPeriod").value);
+  const hits = entries.map((e,idx)=>({e,idx})).filter(({e})=>{
+    const type=e.type||"expense";
+    if(typeVal!=="all" && type!==typeVal) return false;
+    const d=e.date||"";
+    if(d<from || d>to) return false;
+    if(cat && e.category!==cat) return false;
+    if(q){ const hay=((e.store||"")+" "+(e.note||"")+" "+(e.category||"")).toLowerCase(); if(!hay.includes(q)) return false; }
+    return true;
+  }).sort((a,b)=> (b.e.date||"").localeCompare(a.e.date||""));
+  let spent=0, earned=0; const stores={};
+  hits.forEach(({e})=>{ const a=Number(e.amount)||0;
+    if(e.type==="income") earned+=a; else { spent+=a; const k=(e.store||"—").trim()||"—"; const key=k.toLowerCase(); (stores[key]=stores[key]||{name:k,total:0,n:0}); stores[key].total+=a; stores[key].n++; } });
+  const cards=[`<div class="card"><div class="card-label">Entries</div><div class="card-value">${hits.length}</div></div>`];
+  if(typeVal!=="income") cards.push(`<div class="card"><div class="card-label">Spent</div><div class="card-value">${fmtUSD(spent)}</div></div>`);
+  if(typeVal!=="expense") cards.push(`<div class="card"><div class="card-label">Income</div><div class="card-value">${fmtUSD(earned)}</div></div>`);
+  document.getElementById("srchCards").innerHTML = cards.join("");
+  const top=Object.values(stores).sort((a,b)=>b.total-a.total).slice(0,5);
+  document.getElementById("srchStoresWrap").style.display = top.length>1 ? "" : "none";
+  document.getElementById("srchStores").innerHTML = top.length>1 ? `<table><thead><tr><th>Place</th><th>Times</th><th>Total</th></tr></thead><tbody>${top.map(s=>`<tr class="entry-row" onclick="document.getElementById('srchText').value=this.dataset.q;renderSearch()" data-q="${escH(s.name==="—"?"":s.name)}"><td>${escH(s.name)}</td><td>${s.n}</td><td>${fmtUSD(s.total)}</td></tr>`).join("")}</tbody></table>` : "";
+  const shown=hits.slice(0,200);
+  document.getElementById("srchListHead").textContent = hits.length>200 ? `Latest 200 of ${hits.length} entries` : "Entries";
+  document.getElementById("srchList").innerHTML = shown.length ? `<table><thead><tr><th>Date</th><th>Store / Source</th><th>Category</th><th>Amount</th></tr></thead><tbody>${shown.map(({e,idx})=>`<tr class="entry-row" onclick="editFromDashboard(${idx})"><td>${escH(e.date)}</td><td>${escH(e.store||"—")}${e.note?`<div style="color:var(--muted);font-size:11px">${escH(e.note)}</div>`:""}</td><td>${escH(catIcon(e.category)+(e.category||""))}</td><td>${e.type==="income"?"+":""}${fmtUSD(Number(e.amount)||0)}</td></tr>`).join("")}</tbody></table>` : `<div class="dash-empty">Nothing matches. Try another word or a longer period.</div>`;
 }
 
 function editFromDashboard(idx){
