@@ -166,6 +166,16 @@
   .srch-box input,.srch-box select{width:100%;box-sizing:border-box;background:var(--card);border:1px solid var(--border);color:var(--text);border-radius:16px;padding:12px;font-size:16px}
   .srch-row{display:flex;gap:8px}
   .srch-row select{flex:1}
+  .srch-row .btn{flex:1;margin:0}
+  .bk-tx{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:12px;margin-bottom:10px}
+  .bk-tx.dup{border-color:var(--amber)}
+  .bk-top{display:flex;justify-content:space-between;gap:8px;font-weight:600}
+  .bk-sub{color:var(--muted);font-size:12px;margin:2px 0 8px}
+  .bk-flag{color:var(--amber);font-size:12px;margin-bottom:8px}
+  .bk-act{display:flex;gap:8px;align-items:center}
+  .bk-act select{flex:1;min-width:0;background:var(--card2);border:1px solid var(--border);color:var(--text);border-radius:12px;padding:10px;font-size:16px}
+  .bk-act button{min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--border);background:var(--card2);color:var(--text);font-weight:600}
+  .bk-act button.add{background:var(--accent2);border-color:var(--accent2);color:#fff}
   .dash-month select{flex:1;background:var(--card);border:1px solid var(--border);color:var(--text);border-radius:16px;padding:12px;font-size:15px}
   .dash-total{font-size:28px;font-weight:700;margin-bottom:18px}
   .dash-row{margin-bottom:10px}
@@ -567,6 +577,7 @@
   <div class="dash-tabs">
     <button class="sel" id="dashTodayBtn" onclick="showDashTab('today')">🏠 Home</button>
     <button id="dashSearchBtn" onclick="showDashTab('search')">🔍 Search</button>
+    <button id="dashBankBtn" onclick="showDashTab('bank')" style="display:none">🏦 Review</button>
     <button id="dashMonthlyBtn" onclick="showDashTab('monthly')">Monthly Detail</button>
     <button id="dashOverviewBtn" onclick="showDashTab('overview')">Summary</button>
     <button id="dashNetWorthBtn" onclick="showDashTab('networth')">Net Worth</button>
@@ -574,6 +585,15 @@
   </div>
 
   <div id="dashTodayView"></div>
+
+  <div id="dashBankView" style="display:none">
+    <div class="cards" id="bankCards"></div>
+    <div class="srch-row" style="margin-bottom:14px">
+      <button class="btn btn-export" onclick="bankApproveAllClean()">Add all not flagged</button>
+      <button class="btn btn-ghost" onclick="bankCheckNow()">Check now</button>
+    </div>
+    <div id="bankInbox"></div>
+  </div>
 
   <div id="dashSearchView" style="display:none">
     <div class="srch-box">
@@ -757,6 +777,15 @@
       <button class="btn btn-ghost" onclick="cloudDisconnect()">Disconnect</button>
     </div>
     <div class="settings-hint">Your data stays in your own private GitHub repo. No third party sees it.</div>
+  </div>
+
+  <!-- Bank link (only shows where the iFinWell bank server is running) -->
+  <div class="settings-section" id="bankSection" style="display:none">
+    <div class="settings-section-label">🏦 Banks and cards <span id="bankEnvTag"></span></div>
+    <div id="bankItems"></div>
+    <button class="btn btn-export" id="bankConnectBtn" onclick="bankConnect()">Connect a bank or card</button>
+    <button class="btn btn-ghost" onclick="bankCheckNow()">Check for new transactions</button>
+    <div class="settings-hint">Read-only: the app can see transactions, never move money. You sign in on your bank's own page. New transactions wait in Dashboard › 🏦 Review until you approve them.</div>
   </div>
 
   <!-- Dev preview only: one tap copies this browser's production data into
@@ -3238,6 +3267,8 @@ function showDashTab(tab){
   document.getElementById("dashOverviewView").style.display = tab==="overview" ? "" : "none";
   document.getElementById("dashMonthlyView").style.display = tab==="monthly" ? "" : "none";
   document.getElementById("dashSearchView").style.display = tab==="search" ? "" : "none";
+  document.getElementById("dashBankView").style.display = tab==="bank" ? "" : "none";
+  document.getElementById("dashBankBtn").classList.toggle("sel", tab==="bank");
   document.getElementById("dashSearchBtn").classList.toggle("sel", tab==="search");
   document.getElementById("dashNetWorthView").style.display = tab==="networth" ? "block" : "none";
   document.getElementById("dashCoverageView").style.display = tab==="coverage" ? "" : "none";
@@ -3249,6 +3280,7 @@ function showDashTab(tab){
   else if(tab==="overview") renderOverview();
   else if(tab==="monthly") renderMonthlyDetail();
   else if(tab==="search") renderSearch();
+  else if(tab==="bank") renderBankInbox();
   else if(tab==="coverage") renderDashCoverage();
   else renderDashNetWorth();
 }
@@ -3271,6 +3303,7 @@ function renderDashboard(){
   else if(document.getElementById("dashOverviewView").style.display !== "none") renderOverview();
   else if(document.getElementById("dashMonthlyView").style.display !== "none") renderMonthlyDetail();
   else if(document.getElementById("dashSearchView").style.display !== "none") renderSearch();
+  else if(document.getElementById("dashBankView").style.display !== "none") renderBankInbox();
   else if(document.getElementById("dashCoverageView").style.display !== "none") renderDashCoverage();
   else renderDashNetWorth();
 }
@@ -3433,6 +3466,227 @@ function renderMonthlyDetail(){
   document.getElementById("monExpenseTable").innerHTML = expenses.length ? `<table><thead><tr><th>Date</th><th>Item / Merchant</th><th>Category</th><th>Amount</th><th></th></tr></thead><tbody>
     ${expenses.map(o=>`<tr class="entry-row" onclick="editFromDashboard(${o.idx})"><td>${o.e.date}</td><td>${o.e.store||"—"}</td><td>${catIcon(o.e.category)}${o.e.category}</td><td>${fmtUSD(Number(o.e.amount))}</td><td><button class="row-del" onclick="deleteFromDashboard(${o.idx},event)">✕</button></td></tr>`).join("")}
   </tbody></table>` : `<div class="dash-empty">💸 No expenses logged for this month</div>`;
+}
+
+// ---- Bank link (Plaid, read-only). Only turns on where the iFinWell bank
+// server answers /api/health (the Cloudflare bank-link build); on GitHub
+// Pages it stays hidden. Plaid keys and access tokens never reach this page:
+// the server hands back a sealed blob per bank that only it can open. ----
+const BANK_ITEMS_KEY = nsKey("iexpense_bank_items_v1"); // [{item_id, institution, accounts, sealed, cursor, lastSync, error}]
+const BANK_INBOX_KEY = nsKey("iexpense_bank_inbox_v1"); // transactions waiting for review
+const BANK_SEEN_KEY  = nsKey("iexpense_bank_seen_v1");  // transaction ids already added or skipped
+let bankEnabled=false, bankEnv="", bankBusy=false;
+function bankLoad(k,d){ try{ const v=JSON.parse(localStorage.getItem(k)||"null"); return v==null?d:v; }catch(e){ return d; } }
+function bankSave(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)); return true; }catch(e){ toast("Couldn't save on this phone (storage full?)","var(--red)"); return false; } }
+async function bankApi(path, body){
+  let r;
+  try{ r = await fetch("/api/"+path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body||{}), credentials:"same-origin"}); }
+  catch(e){ throw new Error("Can't reach the bank server. Reload the app to sign in again."); }
+  let d=null; try{ d=await r.json(); }catch(e){}
+  if(!d) throw new Error("Sign-in expired. Reload the app.");
+  if(!r.ok) throw new Error(d.error||("Error "+r.status));
+  return d;
+}
+async function bankInit(){
+  try{
+    const r = await fetch("/api/health",{credentials:"same-origin"});
+    if(!r.ok) return;
+    const d = await r.json();
+    if(!d || d.ok!==true) return;
+    bankEnabled=true; bankEnv=d.env||"";
+  }catch(e){ return; }
+  document.getElementById("bankSection").style.display="";
+  document.getElementById("dashBankBtn").style.display="";
+  document.getElementById("bankEnvTag").innerHTML = bankEnv==="sandbox" ? '<span style="font-size:11px;background:var(--amber);color:#3a2a00;padding:2px 8px;border-radius:10px;font-weight:800">TEST BANKS</span>' : "";
+  renderBankItems(); bankBadge();
+  const items=bankLoad(BANK_ITEMS_KEY,[]);
+  if(items.length && Date.now()-Math.min(...items.map(i=>i.lastSync||0)) > 12*3600e3) bankCheckNow(true);
+}
+function bankLoadLink(){
+  return new Promise((res,rej)=>{
+    if(window.Plaid) return res();
+    const sc=document.createElement("script");
+    sc.src="https://cdn.plaid.com/link/v2/stable/link-initialize.js";
+    sc.onload=()=>res(); sc.onerror=()=>rej(new Error("Couldn't load the bank sign-in. Check your signal."));
+    document.head.appendChild(sc);
+  });
+}
+async function bankConnect(){
+  if(!bankEnabled) return;
+  try{
+    toast("Opening bank sign-in…","var(--amber)");
+    const [lt] = await Promise.all([bankApi("link-token"), bankLoadLink()]);
+    const handler = window.Plaid.create({
+      token: lt.link_token,
+      onSuccess: async (public_token, meta)=>{
+        try{
+          const name = meta && meta.institution && meta.institution.name;
+          const r = await bankApi("exchange",{public_token, institution: name ? {name} : null});
+          const items = bankLoad(BANK_ITEMS_KEY,[]).filter(i=>i.item_id!==r.item_id);
+          items.push({item_id:r.item_id, institution:r.institution, accounts:r.accounts||[], sealed:r.sealed, cursor:"", lastSync:0, error:""});
+          bankSave(BANK_ITEMS_KEY, items); renderBankItems();
+          toast(r.institution+" connected ✓");
+          bankCheckNow();
+        }catch(e){ toast(e.message,"var(--red)"); }
+      },
+      onExit: (err)=>{ if(err) toast("Bank sign-in closed: "+(err.display_message||err.error_code||"cancelled"),"var(--amber)"); }
+    });
+    handler.open();
+  }catch(e){ toast(e.message,"var(--red)"); }
+}
+async function bankDisconnect(itemId){
+  const items=bankLoad(BANK_ITEMS_KEY,[]); const it=items.find(i=>i.item_id===itemId); if(!it) return;
+  if(!confirm("Disconnect "+it.institution+"? The app stops reading it. Entries you already added stay.")) return;
+  try{ await bankApi("remove",{item_id:it.item_id, sealed:it.sealed}); }
+  catch(e){ if(!confirm("The bank server said: "+e.message+"\nRemove it from this app anyway?")) return; }
+  bankSave(BANK_ITEMS_KEY, items.filter(i=>i.item_id!==itemId));
+  bankSave(BANK_INBOX_KEY, bankLoad(BANK_INBOX_KEY,[]).filter(t=>t.item_id!==itemId));
+  renderBankItems(); bankBadge(); toast(it.institution+" disconnected");
+}
+async function bankCheckNow(quiet){
+  if(!bankEnabled || bankBusy) return;
+  const items=bankLoad(BANK_ITEMS_KEY,[]);
+  if(!items.length){ if(!quiet) toast("Connect a bank or card first (Settings)","var(--amber)"); return; }
+  bankBusy=true; if(!quiet) toast("Checking your banks…","var(--amber)");
+  try{
+    const d = await bankApi("sync",{items: items.map(i=>({item_id:i.item_id, sealed:i.sealed, cursor:i.cursor||""}))});
+    // re-read: a bank may have been connected or disconnected while we waited
+    const fresh=bankLoad(BANK_ITEMS_KEY,[]);
+    const seen=new Set(bankLoad(BANK_SEEN_KEY,[]));
+    const byId=new Map(bankLoad(BANK_INBOX_KEY,[]).map(t=>[t.id,t]));
+    const known=new Set(entries.filter(e=>e.bankTxId).map(e=>e.bankTxId));
+    let added=0; const errors=[];
+    (d.results||[]).forEach(res=>{
+      const it=fresh.find(i=>i.item_id===res.item_id); if(!it) return;
+      if(res.error){ it.error=res.error; errors.push(it.institution); return; }
+      it.error=""; it.cursor=res.cursor||it.cursor; it.lastSync=Date.now();
+      const acct=id=>{ const a=(it.accounts||[]).find(a=>a.id===id); return a ? a.name+(a.mask?" ••"+a.mask:"") : ""; };
+      (res.removed||[]).forEach(id=>byId.delete(id));
+      [...(res.added||[]), ...(res.modified||[])].forEach(t=>{
+        if(!t || !t.id || t.pending || seen.has(t.id) || known.has(t.id)) return;
+        if(!byId.has(t.id)) added++;
+        const prev=byId.get(t.id);
+        byId.set(t.id, {id:t.id, item_id:it.item_id, institution:it.institution, account:acct(t.account_id), date:String(t.date||""),
+          amount:Number(t.amount)||0, name:String(t.name||t.raw||""), cat1:String(t.cat1||""), cat2:String(t.cat2||""), currency:String(t.currency||"USD"), pick:prev&&prev.pick});
+      });
+    });
+    const liveIds=new Set(fresh.map(i=>i.item_id));
+    // inbox first: if it can't be saved, keep the old cursors so nothing is lost
+    if(bankSave(BANK_INBOX_KEY, [...byId.values()].filter(t=>liveIds.has(t.item_id)))) bankSave(BANK_ITEMS_KEY, fresh);
+    renderBankItems(); bankBadge();
+    if(document.getElementById("dashBankView").style.display!=="none") renderBankInbox();
+    if(errors.length) toast("Couldn't read: "+errors.join(", ")+" (see Settings)","var(--red)");
+    else if(!quiet || added) toast(added ? `${added} new to review in 🏦 Review` : "No new transactions");
+  }catch(e){ if(!quiet) toast(e.message,"var(--red)"); }
+  finally{ bankBusy=false; }
+}
+// Plaid amounts: positive = money out, negative = money in.
+function bankKind(t){
+  if(["TRANSFER_IN","TRANSFER_OUT","LOAN_PAYMENTS"].includes(t.cat1)) return "transfer";
+  if(t.amount<0) return t.cat1==="INCOME" ? "income" : "refund";
+  return "expense";
+}
+const BANK_CAT_MAP=[["FOOD_AND_DRINK_GROCERIES","Groceries"],["FOOD_AND_DRINK","Dining Out"],["TRANSPORTATION_GAS","Gas"],["TRANSPORTATION","Transport"],
+  ["TRAVEL","Travel"],["RENT_AND_UTILITIES_RENT","Rent"],["RENT_AND_UTILITIES","Utilities/Phone"],["HOME_IMPROVEMENT","Home"],["MEDICAL","Health"],
+  ["PERSONAL_CARE","Personal"],["ENTERTAINMENT_TV_AND_MOVIES","Subscriptions"],["ENTERTAINMENT","Entertainment"],["GENERAL_SERVICES_AUTOMOTIVE","Automotive"],
+  ["GENERAL_SERVICES_EDUCATION","Education"],["GENERAL_SERVICES_CHILDCARE","Kids/Activities"],["GOVERNMENT_AND_NON_PROFIT_DONATIONS","Gifts & Donations"],
+  ["GENERAL_MERCHANDISE","Shopping"]];
+function bankSuggest(t){
+  if(t.pick) return t.pick;
+  if(bankKind(t)==="refund") return "Other";
+  if(bankKind(t)==="income") return ({INCOME_WAGES:"Salary",INCOME_DIVIDENDS:"Dividends",INCOME_INTEREST_EARNED:"Interest"})[t.cat2]||"Other";
+  const norm=(t.name||"").trim().toLowerCase();
+  if(norm) for(let i=entries.length-1;i>=0;i--){ const e=entries[i]; if((e.type||"expense")==="expense" && (e.store||"").trim().toLowerCase()===norm && EXP_CATS.includes(e.category)) return e.category; }
+  const hit=BANK_CAT_MAP.find(([k])=>t.cat2===k || t.cat2.startsWith(k+"_") || t.cat1===k);
+  return hit ? hit[1] : "Others";
+}
+// A hand-typed entry with the same amount within 3 days is probably the same purchase.
+function bankFindDup(t){
+  const kind=bankKind(t); if(kind!=="expense" && kind!=="income") return null;
+  const amt=Math.abs(t.amount), d0=Date.parse(t.date); if(isNaN(d0)) return null;
+  const type=kind==="income"?"income":"expense";
+  // also matches earlier bank imports with a different transaction id
+  // (same bank linked again, or linked on another phone)
+  return entries.find(e=>(e.type||"expense")===type && e.bankTxId!==t.id && Math.abs(Number(e.amount)-amt)<0.005 && e.date && Math.abs(Date.parse(e.date)-d0)<=3*864e5) || null;
+}
+function bankBadge(){
+  const n=bankLoad(BANK_INBOX_KEY,[]).length;
+  const b=document.getElementById("dashBankBtn"); if(b) b.textContent = n ? `🏦 Review (${n})` : "🏦 Review";
+}
+function renderBankItems(){
+  const items=bankLoad(BANK_ITEMS_KEY,[]);
+  document.getElementById("bankItems").innerHTML = items.length ? items.map(it=>`<div class="settings-row" style="cursor:default">
+      <div class="settings-row-main"><div class="settings-row-title">${escH(it.institution)}</div>
+      <div class="settings-row-sub">${escH((it.accounts||[]).map(a=>a.name+(a.mask?" ••"+a.mask:"")).join(", ")||"Connected")}${it.lastSync?" · checked "+escH(new Date(it.lastSync).toLocaleString()):""}</div>
+      ${it.error?`<div class="settings-row-sub" style="color:var(--red)">${escH(it.error)}</div>`:""}</div>
+      <button class="btn btn-ghost" style="width:auto;margin:0;min-height:44px" data-item="${escH(it.item_id)}" onclick="bankDisconnect(this.dataset.item)">Disconnect</button></div>`).join("")
+    : `<div class="settings-hint" style="margin-bottom:8px">No banks or cards connected yet.</div>`;
+}
+function renderBankInbox(){
+  const inbox=bankLoad(BANK_INBOX_KEY,[]).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
+  let flagged=0, total=0;
+  const rows=inbox.map(t=>{
+    const kind=bankKind(t), dup=bankFindDup(t), cat=bankSuggest(t);
+    const flag = dup ? `Looks like a duplicate of ${escH(dup.store||dup.category)} on ${escH(dup.date)} (${fmtUSD(Number(dup.amount))}) you already have`
+      : kind==="transfer" ? "Looks like a card payment or transfer, usually skipped"
+      : kind==="refund" ? "Money back (refund or credit), usually skipped" : "";
+    if(flag) flagged++; else if(kind==="expense") total+=t.amount;
+    const cats = (kind==="income"||kind==="refund") ? INC_CATS : EXP_CATS;
+    const opts = cats.map(c=>`<option value="${escH(c)}"${c===cat?" selected":""}>${escH(catIcon(c)+c)}</option>`).join("");
+    return `<div class="bk-tx${flag?" dup":""}">
+      <div class="bk-top"><span>${escH(t.name||"Unknown")}</span><span>${t.amount<0?"+":""}${fmtUSD(Math.abs(t.amount))}</span></div>
+      <div class="bk-sub">${escH(t.date)} · ${escH(t.institution)}${t.account?" · "+escH(t.account):""}</div>
+      ${flag?`<div class="bk-flag">⚠️ ${flag}</div>`:""}
+      <div class="bk-act"><select aria-label="Category" data-tx="${escH(t.id)}" onchange="bankPick(this.dataset.tx,this.value)">${opts}</select>
+        <button class="add" data-tx="${escH(t.id)}" onclick="bankApproveOne(this.dataset.tx)">Add</button>
+        <button data-tx="${escH(t.id)}" onclick="bankSkip(this.dataset.tx)">Skip</button></div></div>`;
+  });
+  document.getElementById("bankCards").innerHTML = `<div class="card"><div class="card-label">To review</div><div class="card-value">${inbox.length}</div></div>
+    <div class="card"><div class="card-label">Flagged</div><div class="card-value">${flagged}</div></div>
+    <div class="card"><div class="card-label">Spent (not flagged)</div><div class="card-value">${fmtUSD(total)}</div></div>`;
+  document.getElementById("bankInbox").innerHTML = rows.length ? rows.join("") : `<div class="dash-empty">Nothing to review. New bank and card transactions show up here.</div>`;
+  bankBadge();
+}
+function bankPick(id,cat){ const inbox=bankLoad(BANK_INBOX_KEY,[]); const t=inbox.find(x=>x.id===id); if(t){ t.pick=cat; bankSave(BANK_INBOX_KEY,inbox); } }
+function bankSkip(id){
+  const seen=bankLoad(BANK_SEEN_KEY,[]); if(!seen.includes(id)) seen.push(id);
+  bankSave(BANK_SEEN_KEY,seen); bankSave(BANK_INBOX_KEY, bankLoad(BANK_INBOX_KEY,[]).filter(t=>t.id!==id));
+  renderBankInbox();
+}
+async function bankApprove(ids){
+  const inbox=bankLoad(BANK_INBOX_KEY,[]), seen=new Set(bankLoad(BANK_SEEN_KEY,[]));
+  const have=new Set(entries.filter(e=>e.bankTxId).map(e=>e.bankTxId));
+  const add=[], done=[];
+  ids.forEach(id=>{
+    const t=inbox.find(x=>x.id===id); if(!t) return;
+    if(have.has(t.id)){ done.push(t.id); return; }
+    const k=bankKind(t), type = (k==="income"||k==="refund") ? "income" : "expense";
+    const cat = bankSuggest(t);
+    if(!(type==="income" ? INC_CATS : EXP_CATS).includes(cat)) return;
+    add.push({ id:genId(), date:t.date, type, category:cat, amount:Math.round(Math.abs(t.amount)*100)/100,
+      store:(t.name||"").slice(0,60), payment: type==="expense" ? "Credit" : "", note:((k==="refund"?"Refund · ":"")+"From "+t.institution+(t.account?" "+t.account:"")+(t.currency&&t.currency!=="USD"?" · "+t.currency:"")).slice(0,90),
+      bankTxId:t.id, updatedAt:Date.now() });
+    done.push(t.id);
+  });
+  if(add.length){
+    entries.push(...add);
+    if(!persist()){ entries.splice(entries.length-add.length, add.length); return 0; }
+  }
+  done.forEach(id=>seen.add(id));
+  bankSave(BANK_SEEN_KEY,[...seen]); bankSave(BANK_INBOX_KEY, inbox.filter(t=>!seen.has(t.id)));
+  renderBankInbox(); renderList();
+  if(add.length && cloudCfg){
+    try{ await cloudSyncMutation(remote=>unionMerge(remote, entries, loadDeletedIds(DELETED_IDS_KEY))); setCloudStatus(true); }
+    catch(err){ markSyncPending(); setCloudStatus(false, "Saved locally — will retry syncing automatically"); }
+  }
+  return add.length;
+}
+async function bankApproveOne(id){ const n=await bankApprove([id]); if(n) toast("Added ✓"); }
+async function bankApproveAllClean(){
+  const ids=bankLoad(BANK_INBOX_KEY,[]).filter(t=>{ const k=bankKind(t); return (k==="expense"||k==="income") && !bankFindDup(t); }).map(t=>t.id);
+  if(!ids.length){ toast("Nothing unflagged to add","var(--amber)"); return; }
+  if(!confirm(`Add ${ids.length} transactions with their suggested categories?`)) return;
+  const n=await bankApprove(ids); if(n) toast(`Added ${n} ✓`);
 }
 
 // ---- Search: find any entry by store, note or category, over a period ----
@@ -4622,6 +4876,7 @@ showMainTab("dashboard"); // Dashboard is the app's home screen; the + button is
 // a truly fresh install (no prefs, no data — see the migration block up top)
 // starts with the one-time welcome/preferences screen
 if(!prefs) openPrefs();
+bankInit();
 </script>
 </body>
 </html>
