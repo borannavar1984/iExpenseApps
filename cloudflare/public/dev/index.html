@@ -653,6 +653,7 @@
   </div>
 
   <div id="dashNetWorthView" style="display:none">
+    <div id="nwBankNote"></div>
     <div class="dash-tabs" style="margin-bottom:14px" id="nwRegionTabs">
       <button id="nwRegionUSBtn" onclick="showNWRegion('US')">US Assets</button>
       <button id="nwRegionINBtn" onclick="showNWRegion('IN')">IN Assets</button>
@@ -994,7 +995,7 @@ if(!prefs){
     savePrefs();
   }
 }
-let PRIMARY_CUR = prefs ? prefs.primaryCurrency : "USD";
+let PRIMARY_CUR = (prefs && prefs.primaryCurrency) || "USD";
 let SECONDARY_CUR = prefs ? prefs.secondaryCurrency : "INR";
 let NW_CURRENCIES = SECONDARY_CUR ? [PRIMARY_CUR, SECONDARY_CUR] : [PRIMARY_CUR];
 // Lakh/crore grouping (1,00,000 / 1,00,00,000) reads much easier than long
@@ -2103,7 +2104,7 @@ function renderNWItemList(){
     const sign = isLiability(e.category) ? "-" : "";
     const d=document.createElement("div"); d.className="entry";
     const left=document.createElement("div");
-    left.innerHTML = `<div class="cat">${nwCatIcon(e.category)}${e.item}</div><div class="sub">${e.category} · updated ${e.date}${e.growthRate!=null?" · "+e.growthRate+"%/yr":""}</div>`;
+    left.innerHTML = `<div class="cat">${nwCatIcon(e.category)}${escH(e.item)}</div><div class="sub">${escH(e.category)} · updated ${escH(e.date)}${e.growthRate!=null?" · "+e.growthRate+"%/yr":""}</div>`;
     const right=document.createElement("div"); right.style.display="flex"; right.style.alignItems="center";
     const amt=document.createElement("span"); amt.className="amt"; amt.textContent=`${sign}${nwFmtAmount(Number(e.value), e.currency||"USD")}`;
     const del=document.createElement("button"); del.className="del"; del.textContent="✕";
@@ -2269,6 +2270,9 @@ async function delNWItem(itemName, evt){
   if(evt) evt.stopPropagation();
   if(!confirm(`Delete all history for "${itemName}"? This can't be undone.`)) return;
   const idsToDelete = nwSnapshots.filter(e=>e.item===itemName).map(e=>e.id);
+  // deleting a bank account's item means "don't count this account"
+  const bankIds=[...new Set(nwSnapshots.filter(e=>e.item===itemName && e.bankAcct).map(e=>e.bankAcct))];
+  if(bankIds.length){ const c=bankLoad(BANK_NW_KEY,{}); bankIds.forEach(id=>c[id]=false); bankSave(BANK_NW_KEY,c); }
   nwSnapshots = nwSnapshots.filter(e=>e.item!==itemName);
   nwChangeLog = nwChangeLog.filter(log=>!idsToDelete.includes(log.snapshotId));
   persistNW();
@@ -3489,6 +3493,7 @@ function renderMonthlyDetail(){
 const BANK_ITEMS_KEY = nsKey("iexpense_bank_items_v1"); // [{item_id, institution, accounts, sealed, cursor, lastSync, error}]
 const BANK_INBOX_KEY = nsKey("iexpense_bank_inbox_v1"); // transactions waiting for review
 const BANK_SEEN_KEY  = nsKey("iexpense_bank_seen_v1");  // transaction ids already added or skipped
+const BANK_NW_KEY    = nsKey("iexpense_bank_nw_v1");    // {accountId: false} accounts he chose not to count in Net Worth
 const BANK_AUTOSKIP_KEY = nsKey("iexpense_bank_autoskip_v1"); // card payments / own transfers kept out, restorable
 let bankEnabled=false, bankEnv="", bankBusy=false;
 function bankLoad(k,d){ try{ const v=JSON.parse(localStorage.getItem(k)||"null"); return v==null?d:v; }catch(e){ return d; } }
@@ -3518,6 +3523,7 @@ async function bankInit(){
   document.getElementById("bankEnvTag").innerHTML = bankEnv==="sandbox" ? '<span style="font-size:11px;background:var(--amber);color:#3a2a00;padding:2px 8px;border-radius:10px;font-weight:800">TEST BANKS</span>' : "";
   bankReclassify();
   await bankAutoImport();
+  await bankNwApply();
   renderBankItems(); bankBadge();
   const items=bankLoad(BANK_ITEMS_KEY,[]);
   // checks by itself once a week when the app is opened; Sync now does it any time
@@ -3550,6 +3556,12 @@ async function bankConnect(fixItemId){
         try{
           const name = meta && meta.institution && meta.institution.name;
           const r = await bankApi("exchange",{public_token, institution: name ? {name} : null});
+          const masks=new Set((r.accounts||[]).map(a=>a.mask).filter(Boolean));
+          const twin=bankLoad(BANK_ITEMS_KEY,[]).find(i=>i.item_id!==r.item_id && i.institution===r.institution && (i.accounts||[]).some(a=>a.mask && masks.has(a.mask)));
+          if(twin){ // same bank linked again: drop the new link so nothing comes in twice
+            try{ await bankApi("remove",{item_id:r.item_id, sealed:r.sealed}); }catch(e){}
+            toast(r.institution+" is already connected. Use Sync now, or Sign in again if it needs fixing.","var(--amber)"); return;
+          }
           const items = bankLoad(BANK_ITEMS_KEY,[]).filter(i=>i.item_id!==r.item_id);
           items.push({item_id:r.item_id, institution:r.institution, accounts:r.accounts||[], sealed:r.sealed, cursor:"", lastSync:0, error:""});
           bankSave(BANK_ITEMS_KEY, items); renderBankItems();
@@ -3564,12 +3576,19 @@ async function bankConnect(fixItemId){
 }
 async function bankDisconnect(itemId){
   const items=bankLoad(BANK_ITEMS_KEY,[]); const it=items.find(i=>i.item_id===itemId); if(!it) return;
-  if(!confirm("Disconnect "+it.institution+"? The app stops reading it. Entries you already added stay.")) return;
+  const accIds=new Set((it.accounts||[]).map(a=>a.id)), nwIds=new Set(nwSnapshots.filter(s=>s.bankAcct && accIds.has(s.bankAcct)).map(s=>s.id));
+  if(!confirm("Disconnect "+it.institution+"? The app stops reading it. Entries you already added stay."+(nwIds.size?" Its balances come out of Net Worth; items you typed yourself stay.":""))) return;
   try{ await bankApi("remove",{item_id:it.item_id, sealed:it.sealed}); }
   catch(e){ if(!confirm("The bank server said: "+e.message+"\nRemove it from this app anyway?")) return; }
   bankSave(BANK_ITEMS_KEY, items.filter(i=>i.item_id!==itemId));
   bankSave(BANK_INBOX_KEY, bankLoad(BANK_INBOX_KEY,[]).filter(t=>t.item_id!==itemId));
   bankSave(BANK_AUTOSKIP_KEY, bankLoad(BANK_AUTOSKIP_KEY,[]).filter(t=>t.item_id!==itemId));
+  if(nwIds.size){
+    nwSnapshots=nwSnapshots.filter(s=>!nwIds.has(s.id)); addDeletedIds(NW_DELETED_IDS_KEY,[...nwIds]);
+    const ch=bankLoad(BANK_NW_KEY,{}); accIds.forEach(id=>delete ch[id]); bankSave(BANK_NW_KEY,ch);
+    await bankNwSync(remote=>remote.filter(s=>!nwIds.has(s.id)));
+    if(typeof renderDashNetWorth==="function") try{ renderDashNetWorth(); }catch(e){}
+  }
   renderBankItems(); bankBadge(); toast(it.institution+" disconnected");
 }
 async function bankCheckNow(quiet){
@@ -3589,7 +3608,8 @@ async function bankCheckNow(quiet){
     (d.results||[]).forEach(res=>{
       const it=fresh.find(i=>i.item_id===res.item_id); if(!it) return;
       if(res.error){ it.error=res.error; it.errorCode=String(res.code||""); errors.push(it.institution); return; }
-      it.error=""; it.errorCode=""; it.cursor=res.cursor||it.cursor; it.lastSync=Date.now();
+      it.error=""; it.errorCode="";
+      if(Array.isArray(res.accounts) && res.accounts.length){ it.accounts=res.accounts; it.balancesAt=Date.now(); } it.cursor=res.cursor||it.cursor; it.lastSync=Date.now();
       const acctOf=id=>(it.accounts||[]).find(a=>a.id===id);
       const acct=id=>{ const a=acctOf(id); return a ? a.name+(a.mask?" ••"+a.mask:"") : ""; };
       (res.removed||[]).forEach(id=>{ byId.delete(id); skipped.delete(id); });
@@ -3615,6 +3635,7 @@ async function bankCheckNow(quiet){
       if(bankSave(BANK_AUTOSKIP_KEY, out)) bankSave(BANK_ITEMS_KEY, fresh); else bankSave(BANK_INBOX_KEY, oldInbox);
     }
     const imported = await bankAutoImport();
+    const nwChanged = await bankNwApply();
     renderBankItems(); bankBadge();
     if(document.getElementById("dashBankView").style.display!=="none") renderBankInbox();
     if(errors.length) toast("Couldn't read: "+errors.join(", ")+" (see Settings)","var(--red)");
@@ -3622,6 +3643,7 @@ async function bankCheckNow(quiet){
       const toCheck=bankLoad(BANK_INBOX_KEY,[]).filter(t=>newIds.has(t.id)).length, parts=[];
       if(imported) parts.push(`${imported} added from your banks`);
       if(toCheck) parts.push(`${toCheck} to check in 🏦 Banks`);
+      if(nwChanged) parts.push(`net worth updated`);
       if(autoSkipped) parts.push(`${autoSkipped} card payment${autoSkipped>1?"s":""}/transfer${autoSkipped>1?"s":""} skipped`);
       if(!quiet || parts.length) toast(parts.length ? parts.join(" · ") : "No new transactions");
     }
@@ -3706,14 +3728,22 @@ function bankSuggest(t){
   const hit=BANK_CAT_MAP.find(([k])=>t.cat2===k || t.cat2.startsWith(k+"_") || t.cat1===k);
   return hit ? hit[1] : "Others";
 }
-// A hand-typed entry with the same amount within 3 days is probably the same purchase.
+// bank + last 4 stays the same if a bank is ever linked again
+function bankAcctKeyOf(t){
+  const it=bankLoad(BANK_ITEMS_KEY,[]).find(i=>i.item_id===t.item_id), a=it&&(it.accounts||[]).find(a=>a.id===t.acctId);
+  return a ? (t.institution||"")+"|"+(a.mask||a.name||"") : "";
+}
+// A hand-typed entry with the same amount within 3 days is probably the same
+// purchase. Another bank's import is not: two cards can have the same charge.
 function bankFindDup(t){
   const kind=bankKind(t); if(kind!=="expense" && kind!=="income") return null;
   const amt=Math.abs(t.amount), d0=Date.parse(t.date); if(isNaN(d0)) return null;
   const type=kind==="income"?"income":"expense";
   // also matches earlier bank imports with a different transaction id
   // (same bank linked again, or linked on another phone)
-  return entries.find(e=>(e.type||"expense")===type && e.bankTxId!==t.id && Math.abs(Number(e.amount)-amt)<0.005 && e.date && Math.abs(Date.parse(e.date)-d0)<=3*864e5) || null;
+  const key=bankAcctKeyOf(t);
+  const candidate=e=>!e.bankTxId || !e.bankKey || !key || e.bankKey===key;
+  return entries.find(e=>(e.type||"expense")===type && e.bankTxId!==t.id && candidate(e) && Math.abs(Number(e.amount)-amt)<0.005 && e.date && Math.abs(Date.parse(e.date)-d0)<=3*864e5) || null;
 }
 function bankBadge(){
   const n=bankLoad(BANK_INBOX_KEY,[]).length;
@@ -3724,6 +3754,106 @@ function bankAcctLabel(a){
   const kind = sub==="credit card"||a.type==="credit" ? "Credit card" : sub ? sub.charAt(0).toUpperCase()+sub.slice(1) : "Account";
   return kind+(a.mask?" ••"+a.mask:"")+(a.name?" ("+a.name+")":"");
 }
+// ---- Balances -> Net Worth. Each linked account is its own Net Worth item
+// (e.g. "Plaid Checking ••0000 · Chase"); cards and loans count as debts.
+// After each sync a new dated value is added only when the balance changed,
+// so the history stays. Items he typed himself are never changed. An account
+// that may match one of his own items waits for his choice, so nothing is
+// counted twice; any account can be turned off. ----
+const BANK_RETIRE_RE=/401|403|457|ira|roth|sep|keogh|pension|retirement|tsp|thrift/i;
+function bankAcctCat(a){
+  if(a.type==="depository") return "Cash & Bank";
+  if(a.type==="credit" || a.type==="loan") return "Liabilities/Debt";
+  if(a.type==="investment" || a.type==="brokerage") return BANK_RETIRE_RE.test(a.subtype||"") ? "Retirement (401k/IRA)" : "Investments (Stocks)";
+  return "Other Assets";
+}
+function bankAcctValue(a){
+  const v = a.current!=null ? a.current : a.available;
+  return v==null || isNaN(Number(v)) ? null : Math.round(Math.max(0, Number(v))*100)/100;
+}
+function bankAcctSnaps(id){ return nwSnapshots.filter(s=>s.bankAcct===id && s.source!=="undo"); }
+function bankAcctItemName(it,a){
+  const mine=bankAcctSnaps(a.id); if(mine.length) return mine[mine.length-1].item;
+  const base=((a.name||a.subtype||"Account")+(a.mask?" ••"+a.mask:"")+" · "+it.institution).slice(0,94);
+  return nwSnapshots.some(s=>s.item===base && !s.bankAcct) ? base+" (bank)" : base;
+}
+// one of his own Net Worth items in the same group that may be this account
+function bankManualMatch(it,a){
+  // same bank name in his item, and if his item has a 4-digit number it must be this account's last 4
+  const cat=bankAcctCat(a), words=String(it.institution||"").toLowerCase().split(/\W+/).filter(w=>w.length>=4 && !["bank","credit","union","financial"].includes(w));
+  const names=[...new Set(nwSnapshots.filter(s=>!s.bankAcct && s.category===cat && s.source!=="undo").map(s=>s.item))];
+  return names.find(n=>{ const l=n.toLowerCase(); if(!words.some(w=>l.includes(w))) return false;
+    const nums=l.match(/\b\d{4}\b/g); return !nums || !a.mask || nums.includes(String(a.mask)); }) || "";
+}
+// true = counted, false = he turned it off, "ask" = may match his own item
+function bankNwState(it,a){
+  const c=bankLoad(BANK_NW_KEY,{})[a.id];
+  if(c===true || c===false) return c;
+  return bankManualMatch(it,a) ? "ask" : true;
+}
+async function bankNwApply(){
+  const items=bankLoad(BANK_ITEMS_KEY,[]), now=new Date().toISOString(), today=todayStr(), choice=bankLoad(BANK_NW_KEY,{});
+  let n=0, choiceChanged=false;
+  items.forEach(it=>(it.accounts||[]).forEach(a=>{
+    if(bankNwState(it,a)!==true) return;
+    const val=bankAcctValue(a); if(val==null) return;
+    if(choice[a.id]!==true){ choice[a.id]=true; choiceChanged=true; }
+    const mine=bankAcctSnaps(a.id).sort((x,y)=>(x.date||"").localeCompare(y.date||"")), last=mine[mine.length-1];
+    if(last && Math.abs(Number(last.value)-val)<0.005 && last.category===bankAcctCat(a)) return;
+    const snap={ id:genId(), date:today, category:bankAcctCat(a), item:bankAcctItemName(it,a), value:val, growthRate:last?last.growthRate:null,
+      currency:a.currency||"USD", createdAt:now, source:last?"correction":"initial", correctionOf:last?last.id:null, bankAcct:a.id };
+    nwSnapshots.push(snap);
+    nwChangeLog.push({ id:genId(), snapshotId:snap.id, timestamp:now, operation:last?"update":"create", before:last||{}, after:snap, reason:"From linked bank" });
+    n++;
+  }));
+  if(choiceChanged) bankSave(BANK_NW_KEY,choice);
+  if(n) await bankNwSync(remote=>unionMerge(remote, nwSnapshots, loadDeletedIds(NW_DELETED_IDS_KEY)));
+  return n;
+}
+async function bankNwSync(fn){
+  persistNW();
+  if(!cloudCfg) return;
+  try{ await nwCloudSyncMutation(remote=>{
+      const log=(remote&&!Array.isArray(remote)&&remote.changeLog)||[], have=new Set(nwChangeLog.map(l=>l.id));
+      const snaps=fn(Array.isArray(remote)?remote:(remote&&remote.snapshots)||[]);
+      log.forEach(l=>{ if(!have.has(l.id) && snaps.some(s=>s.id===l.snapshotId)){ nwChangeLog.push(l); have.add(l.id); } });
+      return { version:2, snapshots:snaps, changeLog:nwChangeLog };
+    }); persistNW(); setCloudStatus(true); }
+  catch(err){ setCloudStatus(false, "Net worth saved on this phone — will retry syncing"); }
+}
+async function bankNwSet(id, on){
+  const choice=bankLoad(BANK_NW_KEY,{});
+  if(!on){
+    const ids=new Set(nwSnapshots.filter(s=>s.bankAcct===id).map(s=>s.id));
+    if(ids.size && !confirm("Stop counting this account in Net Worth? Its bank values come out of Net Worth. Items you typed yourself stay as they are.")) return;
+    choice[id]=false; bankSave(BANK_NW_KEY,choice);
+    if(ids.size){
+      nwSnapshots=nwSnapshots.filter(s=>!ids.has(s.id)); addDeletedIds(NW_DELETED_IDS_KEY,[...ids]);
+      await bankNwSync(remote=>remote.filter(s=>!ids.has(s.id)));
+    }
+    toast("Not counted in Net Worth");
+  } else {
+    choice[id]=true; bankSave(BANK_NW_KEY,choice);
+    await bankNwApply(); toast("Counted in Net Worth ✓");
+  }
+  renderBankItems(); renderBankAcct();
+}
+function bankNwLine(it,a){
+  const st=bankNwState(it,a), cat=bankAcctCat(a), m=st==="ask"?bankManualMatch(it,a):"";
+  const btn=(on,txt,cls)=>`<button class="btn ${cls}" style="width:auto;margin:6px 6px 0 0;min-height:44px" data-a="${escH(a.id)}" onclick="bankNwSet(this.dataset.a,${on})">${txt}</button>`;
+  if(st===true) return `<div style="font-size:12px;color:var(--muted)">Counted in Net Worth as ${escH(isLiability(cat)?"a debt":cat)}</div>${btn(false,"Stop counting","btn-ghost")}`;
+  if(st==="ask") return `<div style="font-size:12px;color:var(--amber)">You already have "${escH(m)}" in Net Worth. Count this too only if it's a different account.</div>${btn(true,"Count it too","btn-export")}${btn(false,"Keep mine only","btn-ghost")}`;
+  return `<div style="font-size:12px;color:var(--muted)">Not counted in Net Worth</div>${btn(true,"Count in Net Worth","btn-export")}`;
+}
+// short line on the Net Worth tab: what came from the banks
+function bankNwNote(){
+  const el=document.getElementById("nwBankNote"); if(!el) return;
+  if(!bankEnabled){ el.innerHTML=""; return; }
+  const items=bankLoad(BANK_ITEMS_KEY,[]); let n=0, ask=0, at=0;
+  items.forEach(it=>{ (it.accounts||[]).forEach(a=>{ const st=bankNwState(it,a); if(st===true) n++; else if(st==="ask") ask++; }); at=Math.max(at,it.balancesAt||0); });
+  el.innerHTML = items.length ? `<div class="settings-hint" style="margin:0 0 12px">🏦 ${n} bank and card account${n===1?"":"s"} counted from your banks${at?", balances from "+escH(new Date(at).toLocaleString()):""}.${ask?` ${ask} may match items you added; choose in 🏦 Banks.`:""} Your own items are never changed.</div>` : "";
+}
+
 // One card or account's transactions for a period, to match against the
 // statement: what was added, what still waits to be checked, and what was
 // skipped as a card payment or transfer. Each bank transaction shows once.
@@ -3759,6 +3889,7 @@ function renderBankAcct(){
   v.innerHTML=`<div class="card" style="margin-bottom:12px">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div class="card-label">${escH(it.institution)} · ${escH(bankAcctLabel(a))}</div>
       <button class="btn btn-ghost" style="width:auto;margin:0;min-height:44px" onclick="bankCloseAcct()">Close</button></div>
+    ${bankNwLine(it,a)}
     <select aria-label="Period" style="margin:8px 0;width:100%;min-height:44px;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:8px;font-size:16px" onchange="bankAcctSel.period=this.value;renderBankAcct()">
       ${per.map(([k,l])=>`<option value="${k}"${k===bankAcctSel.period?" selected":""}>${l}</option>`).join("")}</select>
     <div class="cards">
@@ -3769,6 +3900,12 @@ function renderBankAcct(){
     ${rows.length ? `<table><thead><tr><th>Date</th><th>Description</th><th>Amount</th></tr></thead><tbody>${rows.map(r=>`<tr${r.idx!=null?` class="entry-row" onclick="editFromDashboard(${r.idx})"`:""}>
       <td>${escH(r.date)}</td><td>${escH(r.name||"—")}<div style="font-size:11px;color:${col[r.st]}">${r.st}${r.tag?" · "+escH(r.tag):""}</div></td><td>${r.out?"":"+"}${fmtUSD(r.amt)}</td></tr>`).join("")}</tbody></table>`
       : `<div class="dash-empty">No transactions on this ${credit?"card":"account"} in this period.</div>`}</div>`;
+}
+function bankNwTotals(items){
+  let have=0, owe=0;
+  items.forEach(it=>(it.accounts||[]).forEach(a=>{ if(bankNwState(it,a)!==true) return; const v=bankAcctValue(a); if(v==null) return; if(isLiability(bankAcctCat(a))) owe+=v; else have+=v; }));
+  return `<div class="cards" style="margin-top:10px"><div class="card"><div class="card-label">In your accounts</div><div class="card-value">${fmtUSD(have)}</div></div>
+    <div class="card"><div class="card-label">Owed on cards and loans</div><div class="card-value">${fmtUSD(owe)}</div></div></div>`;
 }
 function bankNeedsLogin(it){ return !!it.error && /ITEM_LOGIN_REQUIRED|PENDING_EXPIRATION|PENDING_DISCONNECT|login/i.test((it.errorCode||"")+" "+it.error); }
 function bankHealth(it){
@@ -3785,7 +3922,9 @@ function renderBankItems(){
     ${items.map(it=>`<div style="margin-top:10px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>${escH(it.institution)}</b>${bankHealth(it)}</div>
       <div style="color:var(--muted);font-size:12px">${it.lastSync?"Last sync "+escH(new Date(it.lastSync).toLocaleString()):"Not synced yet"}</div>
       ${bankNeedsLogin(it)?`<button class="btn btn-export" style="margin:6px 0" data-item="${escH(it.item_id)}" onclick="bankConnect(this.dataset.item)">Sign in to ${escH(it.institution)} again</button>`:""}
-      ${(it.accounts||[]).map(a=>`<button class="btn btn-ghost" style="margin:6px 0 0;text-align:left" data-item="${escH(it.item_id)}" data-acct="${escH(a.id)}" onclick="bankShowAcct(this.dataset.item,this.dataset.acct)">${escH(bankAcctLabel(a))} ›</button>`).join("")}</div>`).join("")}</div>`
+      ${(it.accounts||[]).map(a=>{ const v=bankAcctValue(a), debt=isLiability(bankAcctCat(a)), st=bankNwState(it,a);
+        return `<button class="btn btn-ghost" style="margin:6px 0 0;text-align:left;display:flex;justify-content:space-between;gap:8px" data-item="${escH(it.item_id)}" data-acct="${escH(a.id)}" onclick="bankShowAcct(this.dataset.item,this.dataset.acct)"><span>${escH(bankAcctLabel(a))}${st==="ask"?" ⚠️":""} ›</span><span>${v==null?"":(debt?"owe ":"")+fmtUSD(v)}</span></button>`; }).join("")}</div>`).join("")}
+      ${bankNwTotals(items)}</div>`
     : `<div class="dash-empty">No banks or cards connected yet. Connect one in Settings › Banks and cards.</div>`;
   document.getElementById("bankItems").innerHTML = items.length ? items.map(it=>`<div class="settings-row" style="cursor:default">
       <div class="settings-row-main"><div class="settings-row-title">${escH(it.institution)}</div>
@@ -3883,7 +4022,7 @@ async function bankApprove(ids){
     if(!(type==="income" ? INC_CATS : EXP_CATS).includes(cat)) return;
     add.push({ id:genId(), date:t.date, type, category:cat, amount:Math.round(Math.abs(t.amount)*100)/100,
       store:(t.name||"").slice(0,60), payment: type==="expense" ? "Credit" : "", note:((k==="refund"?"Refund · ":"")+"From "+t.institution+(t.account?" "+t.account:"")+(t.currency&&t.currency!=="USD"?" · "+t.currency:"")).slice(0,90),
-      bankTxId:t.id, bankCat:String(t.cat1||""), bankCat2:String(t.cat2||""), bankAcct:String(t.acctId||""), updatedAt:Date.now() });
+      bankTxId:t.id, bankCat:String(t.cat1||""), bankCat2:String(t.cat2||""), bankAcct:String(t.acctId||""), bankKey:bankAcctKeyOf(t), updatedAt:Date.now() });
     done.push(t.id);
   });
   if(add.length){
@@ -4368,7 +4507,7 @@ function nwComputeAndRender(suffix, itemsWithIdx, toCur, rateInfo, opts){
         const converted = nwConvert(Number(e.value||0), cur, toCur, rateInfo);
         valueCell = converted==null ? `${native} (⚠️ no rate to convert)` : `${isLiability(e.category)?"-":""}${nwFmtAmount(converted, toCur)} <span style="color:var(--muted)">(${native})</span>`;
       }
-      return `<tr class="entry-row" onclick="editFromNWDashboard('${e.item.replace(/'/g,"\\'")}')"><td>${e.item}</td><td>${nwCatIcon(e.category)}${e.category}</td><td>${valueCell}</td><td>${e.date}</td><td><button class="row-del" onclick="deleteFromNWDashboard('${e.item.replace(/'/g,"\\'")}',event)">✕</button></td></tr>`;
+      return `<tr class="entry-row" data-item="${escH(e.item)}" onclick="editFromNWDashboard(this.dataset.item)"><td>${escH(e.item)}</td><td>${nwCatIcon(e.category)}${e.category}</td><td>${valueCell}</td><td>${e.date}</td><td><button class="row-del" data-item="${escH(e.item)}" onclick="deleteFromNWDashboard(this.dataset.item,event)">✕</button></td></tr>`;
     }).join("")}
   </tbody></table>` : `<div class="dash-empty">💎 No net worth items match this filter</div>`;
 
@@ -4389,17 +4528,18 @@ function nwComputeAndRender(suffix, itemsWithIdx, toCur, rateInfo, opts){
       const cur = e.currency||"USD";
       const baseValue = nwConvert(Number(e.value||0), cur, toCur, rateInfo);
       if(baseValue==null){
-        return `<tr><td>${e.item}</td><td colspan="5">⚠️ No exchange rate available to project this ${cur} item in ${toCur}</td></tr>`;
+        return `<tr><td>${escH(e.item)}</td><td colspan="5">⚠️ No exchange rate available to project this ${cur} item in ${toCur}</td></tr>`;
       }
       const rate = (e.growthRate!=null && !isNaN(e.growthRate)) ? Number(e.growthRate) : 0;
       const r = rate/100;
       const p1 = baseValue*Math.pow(1+r,1), p5 = baseValue*Math.pow(1+r,5), p10 = baseValue*Math.pow(1+r,10);
-      return `<tr><td>${e.item}</td><td>${nwFmtAmount(baseValue, toCur)}</td><td>${rate}%/yr</td><td>${nwFmtAmount(p1, toCur)}</td><td>${nwFmtAmount(p5, toCur)}</td><td>${nwFmtAmount(p10, toCur)}</td></tr>`;
+      return `<tr><td>${escH(e.item)}</td><td>${nwFmtAmount(baseValue, toCur)}</td><td>${rate}%/yr</td><td>${nwFmtAmount(p1, toCur)}</td><td>${nwFmtAmount(p5, toCur)}</td><td>${nwFmtAmount(p10, toCur)}</td></tr>`;
     }).join("")}
   </tbody></table>` : `<div class="dash-empty">💎 Add an asset in the Net Worth tab to see growth projections here</div>`;
 }
 
 async function renderDashNetWorth(){
+  try{ bankNwNote(); }catch(e){}
   const rateInfo = await getUsdInrRate();
   const allItemsWithIdx = nwLatestPerItem();
 
@@ -4490,7 +4630,7 @@ function setTheme(theme){
 // the two prefs currencies, so this runs once at startup and again whenever
 // preferences are saved =====
 function applyPrefs(){
-  PRIMARY_CUR = prefs ? prefs.primaryCurrency : "USD";
+  PRIMARY_CUR = (prefs && prefs.primaryCurrency) || "USD";
   SECONDARY_CUR = prefs ? prefs.secondaryCurrency : "INR";
   NW_CURRENCIES = SECONDARY_CUR ? [PRIMARY_CUR, SECONDARY_CUR] : [PRIMARY_CUR];
   if(!NW_CURRENCIES.includes(nwDisplayCurrency)) nwDisplayCurrency = PRIMARY_CUR;

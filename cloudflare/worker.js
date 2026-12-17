@@ -89,7 +89,7 @@ async function exchange(env, body) {
   if (typeof body.public_token !== "string") throw bad("public_token missing");
   const r = await plaid(env, "/item/public_token/exchange", { public_token: body.public_token });
   const acc = await plaid(env, "/accounts/get", { access_token: r.access_token });
-  const accounts = (acc.accounts || []).map(a => ({ id: a.account_id, name: a.name, mask: a.mask || "", type: a.type, subtype: a.subtype || "" }));
+  const accounts = (acc.accounts || []).map(slimAccount);
   const inst = body.institution && typeof body.institution.name === "string" ? body.institution.name.slice(0, 80) : "Bank";
   return { item_id: r.item_id, institution: inst, accounts, sealed: await seal(env, r.access_token + "|" + r.item_id) };
 }
@@ -116,12 +116,23 @@ async function sync(env, body) {
         cursor = r.next_cursor;
         if (!r.has_more) break;
       }
-      out.push({ item_id, cursor: cursor || "", added, modified, removed });
+      // Balances from /accounts/get, which Plaid refreshes along with
+      // transactions at no extra cost (not the paid live-balance call).
+      let accounts;
+      try { accounts = ((await plaid(env, "/accounts/get", { access_token })).accounts || []).map(slimAccount); } catch (e) { accounts = undefined; }
+      out.push({ item_id, cursor: cursor || "", added, modified, removed, accounts });
     } catch (err) {
       out.push({ item_id: it && it.item_id, error: err.publicMessage || "Could not read this bank", code: err.plaidCode || "" });
     }
   }
   return { results: out };
+}
+
+function slimAccount(a) {
+  const b = a.balances || {};
+  const num = v => (typeof v === "number" && isFinite(v) ? v : null);
+  return { id: a.account_id, name: a.name, mask: a.mask || "", type: a.type, subtype: a.subtype || "",
+    current: num(b.current), available: num(b.available), currency: b.iso_currency_code || b.unofficial_currency_code || "USD" };
 }
 
 function slim(t) {
@@ -214,4 +225,4 @@ async function sha256Hex(s) {
 function b64u(bytes) { let s = ""; bytes.forEach(b => s += String.fromCharCode(b)); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
 function unb64u(str) { const s = atob(str.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((str.length + 3) % 4)); return Uint8Array.from(s, c => c.charCodeAt(0)); }
 
-export const _test = { seal, unseal, checkAccess, slim, sync };
+export const _test = { seal, unseal, checkAccess, slim, slimAccount, sync };
