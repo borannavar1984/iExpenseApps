@@ -3659,7 +3659,9 @@ const BANK_SURE_RE=/automatic payment|payment[^a-z]*thank|credit card .*payment|
 // Maybe: loan payments, Zelle/Venmo, "transfer" -> waits to be checked, never skipped silently.
 const BANK_MAYBE_RE=/auto ?pay\b|online payment|\bepay\b|\btransfer\b|\bxfer\b|(to|from) (savings|checking)/i;
 function bankLooksTransfer(cat1, name, cat2){ return BANK_SURE_CATS.includes(cat2||"") || BANK_SURE_RE.test(name||""); }
-function bankMaybeTransfer(cat1, name){ return ["TRANSFER_IN","TRANSFER_OUT","LOAN_PAYMENTS"].includes(cat1) || BANK_MAYBE_RE.test(name||""); }
+// money sent abroad (Ria, Remitly, Wise…) is Remittance spending, not a move between his accounts
+const BANK_REMIT_RE=/\b(ria money|ria financial|remitly|wise|transferwise|western union|xoom|moneygram|worldremit|instarem)\b/i;
+function bankMaybeTransfer(cat1, name){ if(["TRANSFER_IN","TRANSFER_OUT","LOAN_PAYMENTS"].includes(cat1)) return true; return !BANK_REMIT_RE.test(name||"") && BANK_MAYBE_RE.test(name||""); }
 function bankKind(t){
   if(!t.restored && (t.pair || bankLooksTransfer(t.cat1, (t.name||"")+" "+(t.raw||""), t.cat2))) return "transfer";
   if(t.amount<0){
@@ -3723,10 +3725,24 @@ function bankSuggest(t){
   if(t.pick && (["income","refund"].includes(bankKind(t)) ? INC_CATS : EXP_CATS).includes(t.pick)) return t.pick;
   if(bankKind(t)==="refund") return "Other";
   if(bankKind(t)==="income") return ({INCOME_WAGES:"Salary",INCOME_DIVIDENDS:"Dividends",INCOME_INTEREST_EARNED:"Interest"})[t.cat2]||"Other";
-  const norm=(t.name||"").trim().toLowerCase();
+  const norm=(t.name||"").trim().toLowerCase(), key=bankStoreKey(t.name);
   if(norm) for(let i=entries.length-1;i>=0;i--){ const e=entries[i]; if((e.type||"expense")==="expense" && (e.store||"").trim().toLowerCase()===norm && EXP_CATS.includes(e.category)) return e.category; }
+  // same shop as one he typed before ("Walmart" vs "Walmart Supercenter")
+  // the category he uses most often for that shop
+  if(key){ const n={}; let best="", bn=0;
+    entries.forEach(e=>{ if((e.type||"expense")==="expense" && !e.bankTxId && EXP_CATS.includes(e.category) && bankStoreKey(e.store)===key){ n[e.category]=(n[e.category]||0)+1; if(n[e.category]>=bn){ bn=n[e.category]; best=e.category; } } });
+    if(best) return best; }
+  if(BANK_REMIT_RE.test((t.name||"")+" "+(t.raw||""))) return "Remittance";
   const hit=BANK_CAT_MAP.find(([k])=>t.cat2===k || t.cat2.startsWith(k+"_") || t.cat1===k);
   return hit ? hit[1] : "Others";
+}
+const BANK_STORE_SKIP=new Set(["the","store","stores","inc","llc","com","www","pos","debit","purchase","card","online","payment","bank","sq","tst","pp","paypal"]);
+const bankStoreKeys=new Map();
+function bankStoreKey(s){
+  s=String(s||""); if(bankStoreKeys.has(s)) return bankStoreKeys.get(s);
+  const k=s.toLowerCase().replace(/[^a-z0-9]+/g," ").trim().split(" ").find(w=>w.length>=4 && !BANK_STORE_SKIP.has(w) && !/^\d+$/.test(w)) || "";
+  if(bankStoreKeys.size>5000) bankStoreKeys.clear();
+  bankStoreKeys.set(s,k); return k;
 }
 // bank + last 4 stays the same if a bank is ever linked again
 function bankAcctKeyOf(t){
@@ -3778,12 +3794,25 @@ function bankAcctItemName(it,a){
   return nwSnapshots.some(s=>s.item===base && !s.bankAcct) ? base+" (bank)" : base;
 }
 // one of his own Net Worth items in the same group that may be this account
+const BANK_ALIASES={"bank of america":["bofa","boa"],"wells fargo":["wells"],"jpmorgan chase":["chase"],"american express":["amex"],
+  "capital one":["capitalone"],"digital federal credit union":["dcu"],"fifth third":["fifththird","53"],"us bank":["usbank"],
+  "navy federal":["nfcu","navyfed"],"pnc":["pnc"],"td bank":["td"],"citibank":["citi"],"charles schwab":["schwab"],"fidelity":["fidelity"]};
 function bankManualMatch(it,a){
-  // same bank name in his item, and if his item has a 4-digit number it must be this account's last 4
-  const cat=bankAcctCat(a), words=String(it.institution||"").toLowerCase().split(/\W+/).filter(w=>w.length>=4 && !["bank","credit","union","financial"].includes(w));
+  // same bank name (or its short name like BofA, DCU) in his item, and if his item has a 4-digit number it must be this account's last 4
+  const inst=String(it.institution||"").toLowerCase(), toks=inst.split(/[^a-z0-9]+/).filter(Boolean), line=" "+toks.join(" ")+" ";
+  const generic=["bank","credit","union","financial","the","and","usa","national","association","federal","first","america","american","savings","trust","community","state","of"];
+  const words=toks.filter(w=>w.length>=3 && !generic.includes(w)), joined=[];
+  Object.entries(BANK_ALIASES).forEach(([k,v])=>{ if(line.includes(" "+k+" ") || v.some(x=>x.length>=3 && toks.includes(x))) v.forEach(x=>(x.length>=5?joined:words).push(x)); });
+  if(toks.length>1) words.push(toks.map(w=>w[0]).join(""));
+  const cat=bankAcctCat(a), list=[...new Set(words.filter(w=>w.length>=2))];
   const names=[...new Set(nwSnapshots.filter(s=>!s.bankAcct && s.category===cat && s.source!=="undo").map(s=>s.item))];
-  return names.find(n=>{ const l=n.toLowerCase(); if(!words.some(w=>l.includes(w))) return false;
-    const nums=l.match(/\b\d{4}\b/g); return !nums || !a.mask || nums.includes(String(a.mask)); }) || "";
+  const hasWord=n=>{ const l=" "+String(n).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join(" ")+" ", flat=l.replace(/ /g,"");
+    return list.some(w=>l.includes(" "+w+" ")) || joined.some(w=>flat.includes(w.replace(/[^a-z0-9]/g,""))); };
+  const hit=names.find(n=>{ if(!hasWord(n)) return false;
+    const nums=n.toLowerCase().match(/\b\d{4}\b/g); return !nums || !a.mask || nums.includes(String(a.mask)); });
+  if(hit) return hit;
+  // a bank name we can't read: ask if he keeps any item of his own in that group
+  return (list.length||joined.length) ? "" : (names[0]||"");
 }
 // true = counted, false = he turned it off, "ask" = may match his own item
 function bankNwState(it,a){
