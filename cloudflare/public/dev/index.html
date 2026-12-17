@@ -577,7 +577,7 @@
   <div class="dash-tabs">
     <button class="sel" id="dashTodayBtn" onclick="showDashTab('today')">🏠 Home</button>
     <button id="dashSearchBtn" onclick="showDashTab('search')">🔍 Search</button>
-    <button id="dashBankBtn" onclick="showDashTab('bank')" style="display:none">🏦 Review</button>
+    <button id="dashBankBtn" onclick="showDashTab('bank')" style="display:none">🏦 Banks</button>
     <button id="dashMonthlyBtn" onclick="showDashTab('monthly')">Monthly Detail</button>
     <button id="dashOverviewBtn" onclick="showDashTab('overview')">Summary</button>
     <button id="dashNetWorthBtn" onclick="showDashTab('networth')">Net Worth</button>
@@ -587,10 +587,12 @@
   <div id="dashTodayView"></div>
 
   <div id="dashBankView" style="display:none">
+    <div id="bankConnected"></div>
+    <div id="bankAcctView" style="display:none"></div>
     <div class="cards" id="bankCards"></div>
     <div class="srch-row" style="margin-bottom:14px">
       <button class="btn btn-export" onclick="bankApproveAllClean()">Add all not flagged</button>
-      <button class="btn btn-ghost" onclick="bankCheckNow()">Check now</button>
+      <button class="btn btn-ghost" onclick="bankCheckNow()">Sync now</button>
     </div>
     <div id="bankInbox"></div>
   </div>
@@ -638,6 +640,7 @@
   </div>
 
   <div id="dashOverviewView" style="display:none">
+    <div class="dash-month"><select id="ovYearSel" aria-label="Year" onchange="ovYear=this.value;renderOverview()"></select></div>
     <div class="cards" id="ovCards"></div>
     <div class="chart-card"><h4>Income vs Expenses by Month</h4><canvas id="barChart" height="180"></canvas><div class="dash-empty" id="barChartEmpty" style="display:none"></div></div>
     <div class="chart-card"><h4>Net Savings Trend</h4><canvas id="lineChart" height="180"></canvas><div class="dash-empty" id="lineChartEmpty" style="display:none"></div></div>
@@ -646,7 +649,7 @@
     </div>
     <div class="chart-card"><h4 id="ovCatTrendTitle">Spend by Category — Month by Month</h4><canvas id="ovCatTrendChart" height="220"></canvas><div class="dash-empty" id="ovCatTrendChartEmpty" style="display:none"></div></div>
     <div class="dtable-wrap"><div class="tw-head">Monthly Comparison</div><div id="ovMonthlyTable"></div></div>
-    <div class="dtable-wrap"><div class="tw-head">Category Breakdown — All Months</div><div id="ovCategoryTable"></div></div>
+    <div class="dtable-wrap"><div class="tw-head" id="ovCatHead">Category Breakdown — All Months</div><div id="ovCategoryTable"></div></div>
   </div>
 
   <div id="dashNetWorthView" style="display:none">
@@ -784,8 +787,8 @@
     <div class="settings-section-label">🏦 Banks and cards <span id="bankEnvTag"></span></div>
     <div id="bankItems"></div>
     <button class="btn btn-export" id="bankConnectBtn" onclick="bankConnect()">Connect a bank or card</button>
-    <button class="btn btn-ghost" onclick="bankCheckNow()">Check for new transactions</button>
-    <div class="settings-hint">Read-only: the app can see transactions, never move money. You sign in on your bank's own page. New transactions wait in Dashboard › 🏦 Review until you approve them.</div>
+    <button class="btn btn-ghost" onclick="bankCheckNow()">Sync now</button>
+    <div class="settings-hint">Read-only: the app can see transactions, never move money. You sign in on your bank's own page. New transactions are added for you with a category; card payments and transfers between your accounts are skipped. Anything that needs a look waits in Dashboard › 🏦 Banks. Your own entries are never changed, and you can still add entries by hand.</div>
   </div>
 
   <!-- Dev preview only: one tap copies this browser's production data into
@@ -3324,9 +3327,19 @@ function showChartCanvas(canvasId){
   document.getElementById(canvasId+"Empty").style.display="none";
 }
 
+// Summary shows one year (this year by default) or all years
+let ovYear = String(new Date().getFullYear());
 function renderOverview(){
   renderCatTrend("ov");
-  const months = allMonths();
+  const years=[...new Set(allMonths().map(m=>m.slice(0,4)))], cy=todayStr().slice(0,4);
+  if(!years.includes(cy)) years.push(cy);
+  years.sort().reverse();
+  if(ovYear && !years.includes(ovYear)) ovYear=cy;
+  document.getElementById("ovYearSel").innerHTML = years.map(y=>`<option value="${escH(y)}"${y===ovYear?" selected":""}>${escH(y)}</option>`).join("")+`<option value=""${ovYear?"":" selected"}>All years</option>`;
+  // a year shows every month from January (to this month for the current year)
+  const lastM = ovYear===cy ? Number(todayStr().slice(5,7)) : 12;
+  const months = ovYear ? Array.from({length:lastM},(_,i)=>ovYear+"-"+String(i+1).padStart(2,"0")) : allMonths();
+  const span = ovYear ? ovYear : "All years";
   const totals = months.map(m=>({ m, ...monthTotals(m) }));
   const totalIncome = totals.reduce((s,t)=>s+t.income,0);
   const totalExpenses = totals.reduce((s,t)=>s+t.expenses,0);
@@ -3334,8 +3347,8 @@ function renderOverview(){
   const rate = totalIncome>0 ? netSavings/totalIncome : 0;
 
   document.getElementById("ovCards").innerHTML = `
-    <div class="card"><div class="card-label">💰 Total Income</div><div class="card-value">${fmtUSD(totalIncome)}</div><div class="card-sub">All months</div></div>
-    <div class="card orange"><div class="card-label">💸 Total Expenses</div><div class="card-value">${fmtUSD(totalExpenses)}</div><div class="card-sub">All months</div></div>
+    <div class="card"><div class="card-label">💰 Total Income</div><div class="card-value">${fmtUSD(totalIncome)}</div><div class="card-sub">${span}</div></div>
+    <div class="card orange"><div class="card-label">💸 Total Expenses</div><div class="card-value">${fmtUSD(totalExpenses)}</div><div class="card-sub">${span}</div></div>
     <div class="card green"><div class="card-label">🏦 Net Savings</div><div class="card-value">${fmtUSD(netSavings)}</div><div class="card-sub">Income − Expenses</div></div>
     <div class="card purple"><div class="card-label">🎯 Savings Rate</div><div class="card-value">${(rate*100).toFixed(1)}%</div><div class="card-sub">Net / Income</div></div>
   `;
@@ -3375,9 +3388,10 @@ function renderOverview(){
     ${totals.map(t=>`<tr><td>${monthLabel(t.m)}</td><td>${fmtUSD(t.income)}</td><td>${fmtUSD(t.expenses)}</td><td>${fmtUSD(t.net)}</td><td>${(t.rate*100).toFixed(1)}%</td></tr>`).join("")}
   </tbody></table>`;
 
-  const allCats = [...new Set(entries.filter(e=>(e.type||"expense")==="expense").map(e=>e.category))];
+  document.getElementById("ovCatHead").textContent = "Top Categories — "+span;
+  const allCats = [...new Set(entries.filter(e=>(e.type||"expense")==="expense" && (!ovYear || (e.date||"").startsWith(ovYear))).map(e=>e.category))];
   const catRows = allCats.map(cat=>{
-    const perMonth = months.map(m=>entries.filter(e=>(e.type||"expense")==="expense" && e.category===cat && e.date.slice(0,7)===m).reduce((s,e)=>s+Number(e.amount||0),0));
+    const perMonth = months.map(m=>entries.filter(e=>(e.type||"expense")==="expense" && e.category===cat && (e.date||"").slice(0,7)===m).reduce((s,e)=>s+Number(e.amount||0),0));
     const total = perMonth.reduce((a,b)=>a+b,0);
     return { cat, perMonth, total };
   }).sort((a,b)=>b.total-a.total);
@@ -3475,6 +3489,7 @@ function renderMonthlyDetail(){
 const BANK_ITEMS_KEY = nsKey("iexpense_bank_items_v1"); // [{item_id, institution, accounts, sealed, cursor, lastSync, error}]
 const BANK_INBOX_KEY = nsKey("iexpense_bank_inbox_v1"); // transactions waiting for review
 const BANK_SEEN_KEY  = nsKey("iexpense_bank_seen_v1");  // transaction ids already added or skipped
+const BANK_AUTOSKIP_KEY = nsKey("iexpense_bank_autoskip_v1"); // card payments / own transfers kept out, restorable
 let bankEnabled=false, bankEnv="", bankBusy=false;
 function bankLoad(k,d){ try{ const v=JSON.parse(localStorage.getItem(k)||"null"); return v==null?d:v; }catch(e){ return d; } }
 function bankSave(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)); return true; }catch(e){ toast("Couldn't save on this phone (storage full?)","var(--red)"); return false; } }
@@ -3495,12 +3510,19 @@ async function bankInit(){
     if(!d || d.ok!==true) return;
     bankEnabled=true; bankEnv=d.env||"";
   }catch(e){ return; }
+  // match against the latest entries from the cloud first, so a hand-typed
+  // entry from another phone isn't added again from the bank
+  try{ await window.firstPull; }catch(e){}
   document.getElementById("bankSection").style.display="";
   document.getElementById("dashBankBtn").style.display="";
   document.getElementById("bankEnvTag").innerHTML = bankEnv==="sandbox" ? '<span style="font-size:11px;background:var(--amber);color:#3a2a00;padding:2px 8px;border-radius:10px;font-weight:800">TEST BANKS</span>' : "";
+  bankReclassify();
+  await bankAutoImport();
   renderBankItems(); bankBadge();
   const items=bankLoad(BANK_ITEMS_KEY,[]);
-  if(items.length && Date.now()-Math.min(...items.map(i=>i.lastSync||0)) > 12*3600e3) bankCheckNow(true);
+  // checks by itself once a week when the app is opened; Sync now does it any time
+  const ok=items.filter(i=>!i.error);
+  if(items.length && (!ok.length || Date.now()-Math.min(...ok.map(i=>i.lastSync||0)) > 7*864e5)) bankCheckNow(true);
 }
 function bankLoadLink(){
   return new Promise((res,rej)=>{
@@ -3511,14 +3533,20 @@ function bankLoadLink(){
     document.head.appendChild(sc);
   });
 }
-async function bankConnect(){
+async function bankConnect(fixItemId){
   if(!bankEnabled) return;
   try{
     toast("Opening bank sign-in…","var(--amber)");
-    const [lt] = await Promise.all([bankApi("link-token"), bankLoadLink()]);
+    const fix = fixItemId ? bankLoad(BANK_ITEMS_KEY,[]).find(i=>i.item_id===fixItemId) : null;
+    const [lt] = await Promise.all([bankApi("link-token", fix ? {item_id:fix.item_id, sealed:fix.sealed} : undefined), bankLoadLink()]);
     const handler = window.Plaid.create({
       token: lt.link_token,
       onSuccess: async (public_token, meta)=>{
+        if(fix){ // same bank signed in again: the old link keeps working
+          const items=bankLoad(BANK_ITEMS_KEY,[]), it=items.find(i=>i.item_id===fix.item_id);
+          if(it){ it.error=""; it.errorCode=""; bankSave(BANK_ITEMS_KEY,items); }
+          renderBankItems(); toast(fix.institution+" fixed ✓"); bankCheckNow(); return;
+        }
         try{
           const name = meta && meta.institution && meta.institution.name;
           const r = await bankApi("exchange",{public_token, institution: name ? {name} : null});
@@ -3541,6 +3569,7 @@ async function bankDisconnect(itemId){
   catch(e){ if(!confirm("The bank server said: "+e.message+"\nRemove it from this app anyway?")) return; }
   bankSave(BANK_ITEMS_KEY, items.filter(i=>i.item_id!==itemId));
   bankSave(BANK_INBOX_KEY, bankLoad(BANK_INBOX_KEY,[]).filter(t=>t.item_id!==itemId));
+  bankSave(BANK_AUTOSKIP_KEY, bankLoad(BANK_AUTOSKIP_KEY,[]).filter(t=>t.item_id!==itemId));
   renderBankItems(); bankBadge(); toast(it.institution+" disconnected");
 }
 async function bankCheckNow(quiet){
@@ -3555,36 +3584,113 @@ async function bankCheckNow(quiet){
     const seen=new Set(bankLoad(BANK_SEEN_KEY,[]));
     const byId=new Map(bankLoad(BANK_INBOX_KEY,[]).map(t=>[t.id,t]));
     const known=new Set(entries.filter(e=>e.bankTxId).map(e=>e.bankTxId));
-    let added=0; const errors=[];
+    const skipped=new Map(bankLoad(BANK_AUTOSKIP_KEY,[]).map(t=>[t.id,t]));
+    const newIds=new Set(), errors=[];
     (d.results||[]).forEach(res=>{
       const it=fresh.find(i=>i.item_id===res.item_id); if(!it) return;
-      if(res.error){ it.error=res.error; errors.push(it.institution); return; }
-      it.error=""; it.cursor=res.cursor||it.cursor; it.lastSync=Date.now();
-      const acct=id=>{ const a=(it.accounts||[]).find(a=>a.id===id); return a ? a.name+(a.mask?" ••"+a.mask:"") : ""; };
-      (res.removed||[]).forEach(id=>byId.delete(id));
+      if(res.error){ it.error=res.error; it.errorCode=String(res.code||""); errors.push(it.institution); return; }
+      it.error=""; it.errorCode=""; it.cursor=res.cursor||it.cursor; it.lastSync=Date.now();
+      const acctOf=id=>(it.accounts||[]).find(a=>a.id===id);
+      const acct=id=>{ const a=acctOf(id); return a ? a.name+(a.mask?" ••"+a.mask:"") : ""; };
+      (res.removed||[]).forEach(id=>{ byId.delete(id); skipped.delete(id); });
       [...(res.added||[]), ...(res.modified||[])].forEach(t=>{
         if(!t || !t.id || t.pending || seen.has(t.id) || known.has(t.id)) return;
-        if(!byId.has(t.id)) added++;
-        const prev=byId.get(t.id);
-        byId.set(t.id, {id:t.id, item_id:it.item_id, institution:it.institution, account:acct(t.account_id), date:String(t.date||""),
-          amount:Number(t.amount)||0, name:String(t.name||t.raw||""), cat1:String(t.cat1||""), cat2:String(t.cat2||""), currency:String(t.currency||"USD"), pick:prev&&prev.pick});
+        const prev=byId.get(t.id)||skipped.get(t.id);
+        if(!prev) newIds.add(t.id);
+        const a=acctOf(t.account_id);
+        const row={id:t.id, item_id:it.item_id, institution:it.institution, account:acct(t.account_id), acctId:String(t.account_id||""), acctType:a?String(a.type||""):"",
+          date:String(t.date||""), amount:Number(t.amount)||0, name:String(t.name||t.raw||""), raw:String(t.raw||""), cat1:String(t.cat1||""), cat2:String(t.cat2||""),
+          currency:String(t.currency||"USD"), pick:prev&&prev.pick, restored:!!(prev&&prev.restored)};
+        if(skipped.has(t.id)) skipped.set(t.id,row); else byId.set(t.id,row);
       });
     });
     const liveIds=new Set(fresh.map(i=>i.item_id));
+    // Card payments and moves between his own accounts never wait in Review:
+    // they go to the auto-skipped list, where he can restore any of them.
+    const { inbox, out } = bankSplit([...byId.values(), ...skipped.values()].filter(t=>liveIds.has(t.item_id)), fresh);
+    const autoSkipped=out.filter(t=>newIds.has(t.id)).length;
     // inbox first: if it can't be saved, keep the old cursors so nothing is lost
-    if(bankSave(BANK_INBOX_KEY, [...byId.values()].filter(t=>liveIds.has(t.item_id)))) bankSave(BANK_ITEMS_KEY, fresh);
+    const oldInbox=bankLoad(BANK_INBOX_KEY,[]);
+    if(bankSave(BANK_INBOX_KEY, inbox)){
+      if(bankSave(BANK_AUTOSKIP_KEY, out)) bankSave(BANK_ITEMS_KEY, fresh); else bankSave(BANK_INBOX_KEY, oldInbox);
+    }
+    const imported = await bankAutoImport();
     renderBankItems(); bankBadge();
     if(document.getElementById("dashBankView").style.display!=="none") renderBankInbox();
     if(errors.length) toast("Couldn't read: "+errors.join(", ")+" (see Settings)","var(--red)");
-    else if(!quiet || added) toast(added ? `${added} new to review in 🏦 Review` : "No new transactions");
+    else {
+      const toCheck=bankLoad(BANK_INBOX_KEY,[]).filter(t=>newIds.has(t.id)).length, parts=[];
+      if(imported) parts.push(`${imported} added from your banks`);
+      if(toCheck) parts.push(`${toCheck} to check in 🏦 Banks`);
+      if(autoSkipped) parts.push(`${autoSkipped} card payment${autoSkipped>1?"s":""}/transfer${autoSkipped>1?"s":""} skipped`);
+      if(!quiet || parts.length) toast(parts.length ? parts.join(" · ") : "No new transactions");
+    }
   }catch(e){ if(!quiet) toast(e.message,"var(--red)"); }
   finally{ bankBusy=false; }
 }
 // Plaid amounts: positive = money out, negative = money in.
+// Card payments, moves between your own accounts and CD/savings deposits
+// aren't spending or income: they are skipped unless he restores one.
+// Sure: card payments, moves between his own accounts, CD deposits -> skipped.
+const BANK_SURE_CATS=["LOAN_PAYMENTS_CREDIT_CARD_PAYMENT","TRANSFER_IN_ACCOUNT_TRANSFER","TRANSFER_OUT_ACCOUNT_TRANSFER","TRANSFER_IN_SAVINGS","TRANSFER_OUT_SAVINGS"];
+const BANK_SURE_RE=/automatic payment|payment[^a-z]*thank|credit card .*payment|card payment|payment received|cd deposit|certificate of deposit/i;
+// Maybe: loan payments, Zelle/Venmo, "transfer" -> waits to be checked, never skipped silently.
+const BANK_MAYBE_RE=/auto ?pay\b|online payment|\bepay\b|\btransfer\b|\bxfer\b|(to|from) (savings|checking)/i;
+function bankLooksTransfer(cat1, name, cat2){ return BANK_SURE_CATS.includes(cat2||"") || BANK_SURE_RE.test(name||""); }
+function bankMaybeTransfer(cat1, name){ return ["TRANSFER_IN","TRANSFER_OUT","LOAN_PAYMENTS"].includes(cat1) || BANK_MAYBE_RE.test(name||""); }
 function bankKind(t){
-  if(["TRANSFER_IN","TRANSFER_OUT","LOAN_PAYMENTS"].includes(t.cat1)) return "transfer";
-  if(t.amount<0) return t.cat1==="INCOME" ? "income" : "refund";
+  if(!t.restored && (t.pair || bankLooksTransfer(t.cat1, (t.name||"")+" "+(t.raw||""), t.cat2))) return "transfer";
+  if(t.amount<0){
+    // money back on a credit card is a refund, not income
+    if(t.acctType==="credit") return "refund";
+    // money into checking or savings is income
+    if(t.cat1==="INCOME" || t.acctType==="depository") return "income";
+    return "refund";
+  }
   return "expense";
+}
+// Fill in account details for items saved before they were kept, pair up
+// moves between his accounts, and split into Review vs auto-skipped.
+function bankSplit(all, items){
+  all.forEach(t=>{
+    if(t.acctType) return;
+    const it=items.find(i=>i.item_id===t.item_id);
+    const a=it && (it.accounts||[]).find(a=>(a.name+(a.mask?" ••"+a.mask:""))===t.account);
+    if(a){ t.acctId=String(a.id||""); t.acctType=String(a.type||""); }
+  });
+  bankMarkPairs(all, items);
+  const inbox=[], out=[];
+  all.forEach(t=>{ (bankKind(t)==="transfer" ? out : inbox).push(t); });
+  return { inbox, out };
+}
+// re-sort what is already saved (after an app update changes the rules)
+function bankReclassify(){
+  const items=bankLoad(BANK_ITEMS_KEY,[]);
+  const { inbox, out } = bankSplit([...bankLoad(BANK_INBOX_KEY,[]), ...bankLoad(BANK_AUTOSKIP_KEY,[])], items);
+  if(bankSave(BANK_INBOX_KEY, inbox)) bankSave(BANK_AUTOSKIP_KEY, out);
+}
+// Money that leaves checking and lands on a linked credit card (paying the
+// card), or moves between two linked bank accounts as a transfer, same
+// amount within 3 days, is a move between his own accounts. The other leg
+// may already be an entry from an earlier sync: that entry is then listed
+// under "already added look like card payments or transfers".
+const BANK_PAIRED_KEY = nsKey("iexpense_bank_paired_v1");
+function bankMarkPairs(list, items){
+  const typeOf=id=>{ for(const it of items||[]) for(const a of (it.accounts||[])) if(a.id===id) return String(a.type||""); return ""; };
+  const legs=list.filter(t=>!t.restored && !t.hold).map(t=>(t.pair=false, {t, amount:t.amount, acctId:t.acctId, acctType:t.acctType, date:t.date, name:(t.name||"")+" "+(t.raw||""), cat1:t.cat1, cat2:t.cat2}));
+  entries.forEach(e=>{ if(!e.bankTxId || !e.bankAcct) return; const ty=typeOf(e.bankAcct); if(!ty) return;
+    legs.push({e, amount:((e.type||"expense")==="expense"?1:-1)*(Number(e.amount)||0), acctId:e.bankAcct, acctType:ty, date:e.date, name:e.store||"", cat1:e.bankCat||"", cat2:e.bankCat2||""}); });
+  const xfer=l=>bankLooksTransfer(l.cat1,l.name,l.cat2) || bankMaybeTransfer(l.cat1,l.name);
+  const fits=(o,i)=>o.acctId!==i.acctId && Math.abs(o.amount+i.amount)<0.005 && Math.abs(Date.parse(o.date)-Date.parse(i.date))<=3*864e5 &&
+    ((o.acctType==="depository" && i.acctType==="credit") || (o.acctType==="depository" && i.acctType==="depository" && (xfer(o)||xfer(i))));
+  const used=new Set(), paired=new Set(bankLoad(BANK_PAIRED_KEY,[]));
+  legs.filter(l=>l.amount>0).forEach(o=>{
+    if(used.has(o)) return;
+    const i=legs.find(x=>x.amount<0 && !used.has(x) && !(o.e && x.e) && fits(o,x)); if(!i) return;
+    used.add(o); used.add(i);
+    [o,i].forEach(l=>{ if(l.t) l.t.pair=true; else paired.add(l.e.id); });
+  });
+  bankSave(BANK_PAIRED_KEY,[...paired]);
 }
 const BANK_CAT_MAP=[["FOOD_AND_DRINK_GROCERIES","Groceries"],["FOOD_AND_DRINK","Dining Out"],["TRANSPORTATION_GAS","Gas"],["TRANSPORTATION","Transport"],
   ["TRAVEL","Travel"],["RENT_AND_UTILITIES_RENT","Rent"],["RENT_AND_UTILITIES","Utilities/Phone"],["HOME_IMPROVEMENT","Home"],["MEDICAL","Health"],
@@ -3592,7 +3698,7 @@ const BANK_CAT_MAP=[["FOOD_AND_DRINK_GROCERIES","Groceries"],["FOOD_AND_DRINK","
   ["GENERAL_SERVICES_EDUCATION","Education"],["GENERAL_SERVICES_CHILDCARE","Kids/Activities"],["GOVERNMENT_AND_NON_PROFIT_DONATIONS","Gifts & Donations"],
   ["GENERAL_MERCHANDISE","Shopping"]];
 function bankSuggest(t){
-  if(t.pick) return t.pick;
+  if(t.pick && (["income","refund"].includes(bankKind(t)) ? INC_CATS : EXP_CATS).includes(t.pick)) return t.pick;
   if(bankKind(t)==="refund") return "Other";
   if(bankKind(t)==="income") return ({INCOME_WAGES:"Salary",INCOME_DIVIDENDS:"Dividends",INCOME_INTEREST_EARNED:"Interest"})[t.cat2]||"Other";
   const norm=(t.name||"").trim().toLowerCase();
@@ -3611,42 +3717,154 @@ function bankFindDup(t){
 }
 function bankBadge(){
   const n=bankLoad(BANK_INBOX_KEY,[]).length;
-  const b=document.getElementById("dashBankBtn"); if(b) b.textContent = n ? `🏦 Review (${n})` : "🏦 Review";
+  const b=document.getElementById("dashBankBtn"); if(b) b.textContent = n ? `🏦 Banks (${n})` : "🏦 Banks";
+}
+function bankAcctLabel(a){
+  const sub=String(a.subtype||a.type||"").toLowerCase();
+  const kind = sub==="credit card"||a.type==="credit" ? "Credit card" : sub ? sub.charAt(0).toUpperCase()+sub.slice(1) : "Account";
+  return kind+(a.mask?" ••"+a.mask:"")+(a.name?" ("+a.name+")":"");
+}
+// One card or account's transactions for a period, to match against the
+// statement: what was added, what still waits to be checked, and what was
+// skipped as a card payment or transfer. Each bank transaction shows once.
+let bankAcctSel=null;
+function bankShowAcct(itemId, acctId){ bankAcctSel={itemId, acctId, period:(bankAcctSel&&bankAcctSel.period)||"month"}; renderBankAcct(); const v=document.getElementById("bankAcctView"); if(v.scrollIntoView) v.scrollIntoView({behavior:"smooth"}); }
+function bankCloseAcct(){ bankAcctSel=null; renderBankAcct(); }
+function bankAcctRange(period){
+  if(period==="lastmonth"){ const t=todayStr(); const d=new Date(Number(t.slice(0,4)), Number(t.slice(5,7))-2, 1);
+    const ym=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0"); const end=new Date(d.getFullYear(), d.getMonth()+1, 0).getDate();
+    return [ym+"-01", ym+"-"+String(end).padStart(2,"0")]; }
+  return srchRange(period);
+}
+function renderBankAcct(){
+  const v=document.getElementById("bankAcctView"); if(!v) return;
+  if(!bankAcctSel){ v.style.display="none"; v.innerHTML=""; return; }
+  const it=bankLoad(BANK_ITEMS_KEY,[]).find(i=>i.item_id===bankAcctSel.itemId), a=it&&(it.accounts||[]).find(x=>x.id===bankAcctSel.acctId);
+  if(!a){ bankCloseAcct(); return; }
+  const label=a.name+(a.mask?" ••"+a.mask:""), from="From "+it.institution+" "+label;
+  const [lo,hi]=bankAcctRange(bankAcctSel.period), inP=d=>(d||"")>=lo && (d||"")<=hi;
+  const mine=t=>t.item_id===it.item_id && (t.acctId ? t.acctId===a.id : t.account===label);
+  const rows=[];
+  entries.forEach((e,idx)=>{ if(!e.bankTxId || !inP(e.date)) return;
+    if(e.bankAcct ? e.bankAcct!==a.id : !(e.note||"").includes(from)) return;
+    rows.push({date:e.date, name:e.store||e.category, out:(e.type||"expense")==="expense", amt:Number(e.amount)||0, st:"Added", tag:e.category, idx}); });
+  bankLoad(BANK_INBOX_KEY,[]).filter(t=>mine(t) && inP(t.date)).forEach(t=>rows.push({date:t.date, name:t.name, out:t.amount>0, amt:Math.abs(t.amount), st:"To check"}));
+  bankLoad(BANK_AUTOSKIP_KEY,[]).filter(t=>mine(t) && inP(t.date)).forEach(t=>rows.push({date:t.date, name:t.name, out:t.amount>0, amt:Math.abs(t.amount), st:"Skipped"}));
+  rows.sort((x,y)=>(y.date||"").localeCompare(x.date||""));
+  const sum=f=>rows.filter(f).reduce((s,r)=>s+r.amt,0);
+  const credit=a.type==="credit";
+  const per=[["month","This month"],["lastmonth","Last month"],["3m","Last 3 months"],["year","This year"],["all","All"]];
+  const col={"Added":"var(--green)","To check":"var(--amber)","Skipped":"var(--muted)"};
+  v.style.display="";
+  v.innerHTML=`<div class="card" style="margin-bottom:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div class="card-label">${escH(it.institution)} · ${escH(bankAcctLabel(a))}</div>
+      <button class="btn btn-ghost" style="width:auto;margin:0;min-height:44px" onclick="bankCloseAcct()">Close</button></div>
+    <select aria-label="Period" style="margin:8px 0;width:100%;min-height:44px;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:8px;font-size:16px" onchange="bankAcctSel.period=this.value;renderBankAcct()">
+      ${per.map(([k,l])=>`<option value="${k}"${k===bankAcctSel.period?" selected":""}>${l}</option>`).join("")}</select>
+    <div class="cards">
+      <div class="card"><div class="card-label">Transactions</div><div class="card-value">${rows.length}</div></div>
+      <div class="card"><div class="card-label">${credit?"Charges":"Money out"}</div><div class="card-value">${fmtUSD(sum(r=>r.out))}</div></div>
+      <div class="card"><div class="card-label">${credit?"Payments and credits":"Money in"}</div><div class="card-value">${fmtUSD(sum(r=>!r.out))}</div></div></div>
+    <div style="color:var(--muted);font-size:12px;margin:4px 0 8px">${rows.filter(r=>r.st==="Added").length} added · ${rows.filter(r=>r.st==="To check").length} to check · ${rows.filter(r=>r.st==="Skipped").length} skipped as payments or transfers. Pending charges show once they post.</div>
+    ${rows.length ? `<table><thead><tr><th>Date</th><th>Description</th><th>Amount</th></tr></thead><tbody>${rows.map(r=>`<tr${r.idx!=null?` class="entry-row" onclick="editFromDashboard(${r.idx})"`:""}>
+      <td>${escH(r.date)}</td><td>${escH(r.name||"—")}<div style="font-size:11px;color:${col[r.st]}">${r.st}${r.tag?" · "+escH(r.tag):""}</div></td><td>${r.out?"":"+"}${fmtUSD(r.amt)}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="dash-empty">No transactions on this ${credit?"card":"account"} in this period.</div>`}</div>`;
+}
+function bankNeedsLogin(it){ return !!it.error && /ITEM_LOGIN_REQUIRED|PENDING_EXPIRATION|PENDING_DISCONNECT|login/i.test((it.errorCode||"")+" "+it.error); }
+function bankHealth(it){
+  const tag=(txt,col)=>`<span style="font-size:11px;font-weight:800;padding:2px 8px;border-radius:10px;background:${col};color:#fff">${txt}</span>`;
+  if(bankNeedsLogin(it)) return tag("Needs sign-in again","var(--red)");
+  if(it.error) return tag("Couldn't read last time","var(--amber)");
+  if(!it.lastSync) return tag("Not synced yet","var(--amber)");
+  return tag("Working","var(--green)");
 }
 function renderBankItems(){
   const items=bankLoad(BANK_ITEMS_KEY,[]);
+  const conn=document.getElementById("bankConnected");
+  if(conn) conn.innerHTML = items.length ? `<div class="card" style="margin-bottom:12px"><div class="card-label">Connected banks and cards</div>
+    ${items.map(it=>`<div style="margin-top:10px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>${escH(it.institution)}</b>${bankHealth(it)}</div>
+      <div style="color:var(--muted);font-size:12px">${it.lastSync?"Last sync "+escH(new Date(it.lastSync).toLocaleString()):"Not synced yet"}</div>
+      ${bankNeedsLogin(it)?`<button class="btn btn-export" style="margin:6px 0" data-item="${escH(it.item_id)}" onclick="bankConnect(this.dataset.item)">Sign in to ${escH(it.institution)} again</button>`:""}
+      ${(it.accounts||[]).map(a=>`<button class="btn btn-ghost" style="margin:6px 0 0;text-align:left" data-item="${escH(it.item_id)}" data-acct="${escH(a.id)}" onclick="bankShowAcct(this.dataset.item,this.dataset.acct)">${escH(bankAcctLabel(a))} ›</button>`).join("")}</div>`).join("")}</div>`
+    : `<div class="dash-empty">No banks or cards connected yet. Connect one in Settings › Banks and cards.</div>`;
   document.getElementById("bankItems").innerHTML = items.length ? items.map(it=>`<div class="settings-row" style="cursor:default">
       <div class="settings-row-main"><div class="settings-row-title">${escH(it.institution)}</div>
-      <div class="settings-row-sub">${escH((it.accounts||[]).map(a=>a.name+(a.mask?" ••"+a.mask:"")).join(", ")||"Connected")}${it.lastSync?" · checked "+escH(new Date(it.lastSync).toLocaleString()):""}</div>
-      ${it.error?`<div class="settings-row-sub" style="color:var(--red)">${escH(it.error)}</div>`:""}</div>
+      <div class="settings-row-sub">${escH((it.accounts||[]).map(bankAcctLabel).join(" · ")||"Connected")}${it.lastSync?" · checked "+escH(new Date(it.lastSync).toLocaleString()):""}</div>
+      <div class="settings-row-sub">${bankHealth(it)}</div>
+      ${it.error?`<div class="settings-row-sub" style="color:var(--red)">${escH(it.error)}</div>`:""}
+      ${bankNeedsLogin(it)?`<button class="btn btn-export" style="margin:6px 0" data-item="${escH(it.item_id)}" onclick="bankConnect(this.dataset.item)">Sign in again</button>`:""}</div>
       <button class="btn btn-ghost" style="width:auto;margin:0;min-height:44px" data-item="${escH(it.item_id)}" onclick="bankDisconnect(this.dataset.item)">Disconnect</button></div>`).join("")
     : `<div class="settings-hint" style="margin-bottom:8px">No banks or cards connected yet.</div>`;
 }
+function bankTxRow(t){
+  const kind=bankKind(t), dup=bankFindDup(t), cat=bankSuggest(t);
+  const flag = dup ? `Looks like a duplicate of ${escH(dup.store||dup.category)} on ${escH(dup.date)} (${fmtUSD(Number(dup.amount))}) you already have`
+    : kind==="transfer" ? "Looks like a card payment or transfer, usually skipped"
+    : bankMaybeTransfer(t.cat1, (t.name||"")+" "+(t.raw||"")) && !t.restored ? "May be a transfer or loan payment rather than spending. Add it if it was a real bill."
+    : t.hold ? "You put this back to check"
+    : kind==="refund" ? "Money back (refund or credit), usually skipped" : "";
+  const cats = (kind==="income"||kind==="refund") ? INC_CATS : EXP_CATS;
+  const opts = cats.map(c=>`<option value="${escH(c)}"${c===cat?" selected":""}>${escH(catIcon(c)+c)}</option>`).join("");
+  return { flag, kind, html:`<div class="bk-tx${flag?" dup":""}">
+    <div class="bk-top"><span>${escH(t.name||"Unknown")}</span><span>${t.amount<0?"+":""}${fmtUSD(Math.abs(t.amount))}</span></div>
+    <div class="bk-sub">${escH(t.date)} · ${escH(t.institution)}${t.account?" · "+escH(t.account):""}</div>
+    ${flag?`<div class="bk-flag">⚠️ ${flag}</div>`:""}
+    <div class="bk-act"><select aria-label="Category" data-tx="${escH(t.id)}" onchange="bankPick(this.dataset.tx,this.value)">${opts}</select>
+      <button class="add" data-tx="${escH(t.id)}" onclick="bankApproveOne(this.dataset.tx)">Add</button>
+      <button data-tx="${escH(t.id)}" onclick="bankSkip(this.dataset.tx)">Skip</button></div></div>` };
+}
 function renderBankInbox(){
   const inbox=bankLoad(BANK_INBOX_KEY,[]).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
-  let flagged=0, total=0;
-  const rows=inbox.map(t=>{
-    const kind=bankKind(t), dup=bankFindDup(t), cat=bankSuggest(t);
-    const flag = dup ? `Looks like a duplicate of ${escH(dup.store||dup.category)} on ${escH(dup.date)} (${fmtUSD(Number(dup.amount))}) you already have`
-      : kind==="transfer" ? "Looks like a card payment or transfer, usually skipped"
-      : kind==="refund" ? "Money back (refund or credit), usually skipped" : "";
-    if(flag) flagged++; else if(kind==="expense") total+=t.amount;
-    const cats = (kind==="income"||kind==="refund") ? INC_CATS : EXP_CATS;
-    const opts = cats.map(c=>`<option value="${escH(c)}"${c===cat?" selected":""}>${escH(catIcon(c)+c)}</option>`).join("");
-    return `<div class="bk-tx${flag?" dup":""}">
-      <div class="bk-top"><span>${escH(t.name||"Unknown")}</span><span>${t.amount<0?"+":""}${fmtUSD(Math.abs(t.amount))}</span></div>
-      <div class="bk-sub">${escH(t.date)} · ${escH(t.institution)}${t.account?" · "+escH(t.account):""}</div>
-      ${flag?`<div class="bk-flag">⚠️ ${flag}</div>`:""}
-      <div class="bk-act"><select aria-label="Category" data-tx="${escH(t.id)}" onchange="bankPick(this.dataset.tx,this.value)">${opts}</select>
-        <button class="add" data-tx="${escH(t.id)}" onclick="bankApproveOne(this.dataset.tx)">Add</button>
-        <button data-tx="${escH(t.id)}" onclick="bankSkip(this.dataset.tx)">Skip</button></div></div>`;
+  let flagged=0, total=0; const main=[];
+  inbox.forEach(t=>{
+    const r=bankTxRow(t);
+    if(r.flag) flagged++; else if(r.kind==="expense") total+=t.amount;
+    main.push(r.html);
   });
-  document.getElementById("bankCards").innerHTML = `<div class="card"><div class="card-label">To review</div><div class="card-value">${inbox.length}</div></div>
+  document.getElementById("bankCards").innerHTML = `<div class="card"><div class="card-label">To check</div><div class="card-value">${main.length}</div></div>
     <div class="card"><div class="card-label">Flagged</div><div class="card-value">${flagged}</div></div>
     <div class="card"><div class="card-label">Spent (not flagged)</div><div class="card-value">${fmtUSD(total)}</div></div>`;
-  document.getElementById("bankInbox").innerHTML = rows.length ? rows.join("") : `<div class="dash-empty">Nothing to review. New bank and card transactions show up here.</div>`;
+  const oops=bankAddedTransfers();
+  const fix = oops.length ? `<div class="bk-tx dup"><div class="bk-flag" style="margin-bottom:8px">⚠️ ${oops.length} bank item${oops.length>1?"s":""} you already added look like card payments or transfers (${fmtUSD(oops.reduce((s,e)=>s+(Number(e.amount)||0),0))}), so they count as spending or income.</div>
+    <div class="bk-act"><button class="add" onclick="bankRemoveAddedTransfers()">Take them out of spending</button></div></div>` : "";
+  const sk=bankLoad(BANK_AUTOSKIP_KEY,[]).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
+  const skHtml = sk.length ? `<details style="margin-top:6px"><summary style="cursor:pointer;color:var(--muted);padding:10px 0;min-height:44px">Skipped automatically: ${sk.length} card payment${sk.length>1?"s":""} and transfer${sk.length>1?"s":""} (not spending, not income)</summary>
+    ${sk.map(t=>`<div class="bk-tx"><div class="bk-top"><span>${escH(t.name||"Unknown")}</span><span>${t.amount<0?"+":"−"}${fmtUSD(Math.abs(t.amount))}</span></div>
+      <div class="bk-sub">${escH(t.date)} · ${escH(t.institution)}${t.account?" · "+escH(t.account):""}${t.pair?" · matches a move between your accounts":""}</div>
+      <div class="bk-act"><button data-tx="${escH(t.id)}" onclick="bankRestore(this.dataset.tx)">Restore</button></div></div>`).join("")}</details>` : "";
+  renderBankItems(); renderBankAcct();
+  document.getElementById("bankInbox").innerHTML = fix + (main.length ? main.join("") : `<div class="dash-empty">Nothing to check. New bank and card transactions are added for you; only ones that need a look show up here.</div>`) + skHtml;
   bankBadge();
 }
+// put an auto-skipped item back in Review, to add it like any other
+function bankRestore(id){
+  const sk=bankLoad(BANK_AUTOSKIP_KEY,[]), t=sk.find(x=>x.id===id); if(!t) return;
+  t.restored=true; t.pair=false; t.hold=true;
+  const inbox=bankLoad(BANK_INBOX_KEY,[]); inbox.push(t);
+  if(bankSave(BANK_INBOX_KEY,inbox)) bankSave(BANK_AUTOSKIP_KEY, sk.filter(x=>x.id!==id));
+  renderBankInbox(); toast("Back in the list to check");
+}
+// bank entries already in the app that look like card payments or transfers
+function bankAddedTransfers(){
+  const paired=new Set(bankLoad(BANK_PAIRED_KEY,[]));
+  return entries.filter(e=>e.bankTxId && (paired.has(e.id) || bankLooksTransfer(e.bankCat||"", e.store||"", e.bankCat2||"")));
+}
+async function bankRemoveAddedTransfers(){
+  const list=bankAddedTransfers(); if(!list.length) return;
+  const shown=list.slice(0,12).map(e=>`• ${e.date} ${e.store||e.category} ${fmtUSD(Number(e.amount)||0)}`).join("\n")+(list.length>12?`\n…and ${list.length-12} more`:"");
+  if(!confirm(`Remove these ${list.length} bank-imported items from your entries?\n\n${shown}\n\nOnly items that came from your banks are touched; nothing you typed yourself changes.`)) return;
+  const ids=new Set(list.map(e=>e.id)), backup=entries.slice();
+  entries=entries.filter(e=>!ids.has(e.id));
+  if(!persist()){ entries=backup; return; }
+  addDeletedIds(DELETED_IDS_KEY,[...ids]);
+  const seen=new Set(bankLoad(BANK_SEEN_KEY,[])); list.forEach(e=>seen.add(e.bankTxId)); bankSave(BANK_SEEN_KEY,[...seen]);
+  renderBankInbox(); renderList(); toast(`Removed ${list.length} ✓`);
+  if(cloudCfg){
+    try{ await cloudSyncMutation(remote=>remote.filter(e=>!ids.has(e.id))); setCloudStatus(true); }
+    catch(err){ markSyncPending(); setCloudStatus(false, "Removed locally — will retry syncing automatically"); }
+  }
+}
+
 function bankPick(id,cat){ const inbox=bankLoad(BANK_INBOX_KEY,[]); const t=inbox.find(x=>x.id===id); if(t){ t.pick=cat; bankSave(BANK_INBOX_KEY,inbox); } }
 function bankSkip(id){
   const seen=bankLoad(BANK_SEEN_KEY,[]); if(!seen.includes(id)) seen.push(id);
@@ -3665,7 +3883,7 @@ async function bankApprove(ids){
     if(!(type==="income" ? INC_CATS : EXP_CATS).includes(cat)) return;
     add.push({ id:genId(), date:t.date, type, category:cat, amount:Math.round(Math.abs(t.amount)*100)/100,
       store:(t.name||"").slice(0,60), payment: type==="expense" ? "Credit" : "", note:((k==="refund"?"Refund · ":"")+"From "+t.institution+(t.account?" "+t.account:"")+(t.currency&&t.currency!=="USD"?" · "+t.currency:"")).slice(0,90),
-      bankTxId:t.id, updatedAt:Date.now() });
+      bankTxId:t.id, bankCat:String(t.cat1||""), bankCat2:String(t.cat2||""), bankAcct:String(t.acctId||""), updatedAt:Date.now() });
     done.push(t.id);
   });
   if(add.length){
@@ -3681,9 +3899,19 @@ async function bankApprove(ids){
   }
   return add.length;
 }
+// Bank and card transactions are the main source: everything that looks
+// normal goes straight into his entries. Only possible duplicates of
+// something he already has, and refunds, wait in 🏦 Banks for a look.
+// Nothing he typed himself is ever changed.
+function bankClean(t){ const k=bankKind(t);
+  return (k==="expense"||k==="income") && !t.hold && !(bankMaybeTransfer(t.cat1,(t.name||"")+" "+(t.raw||"")) && !t.restored) && !bankFindDup(t); }
+async function bankAutoImport(){
+  const ids=bankLoad(BANK_INBOX_KEY,[]).filter(t=>bankClean(t)).map(t=>t.id);
+  return ids.length ? await bankApprove(ids) : 0;
+}
 async function bankApproveOne(id){ const n=await bankApprove([id]); if(n) toast("Added ✓"); }
 async function bankApproveAllClean(){
-  const ids=bankLoad(BANK_INBOX_KEY,[]).filter(t=>{ const k=bankKind(t); return (k==="expense"||k==="income") && !bankFindDup(t); }).map(t=>t.id);
+  const ids=bankLoad(BANK_INBOX_KEY,[]).filter(t=>bankClean(t)).map(t=>t.id);
   if(!ids.length){ toast("Nothing unflagged to add","var(--amber)"); return; }
   if(!confirm(`Add ${ids.length} transactions with their suggested categories?`)) return;
   const n=await bankApprove(ids); if(n) toast(`Added ${n} ✓`);
@@ -4852,7 +5080,7 @@ if(cloudCfg){
   document.getElementById("cloudControls").style.display="block";
   document.getElementById("cloudOwner").value=cloudCfg.owner;
   document.getElementById("cloudRepo").value=cloudCfg.repo;
-  cloudPullOnLoad();
+  window.firstPull = cloudPullOnLoad();
 } else {
   setCloudStatus(false);
 }

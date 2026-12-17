@@ -33,7 +33,7 @@ export default {
       if (!(env.PLAID_CLIENT_ID && env.PLAID_SECRET && env.TOKEN_KEY)) return json({ error: "Plaid keys are not set on the server yet" }, 503);
       const body = await request.json().catch(() => ({}));
       switch (url.pathname) {
-        case "/api/link-token": return json(await linkToken(env, who.email));
+        case "/api/link-token": return json(await linkToken(env, who.email, body));
         case "/api/exchange": return json(await exchange(env, body));
         case "/api/sync": return json(await sync(env, body));
         case "/api/remove": return json(await removeItem(env, body));
@@ -66,16 +66,22 @@ async function plaid(env, path, payload) {
   return data;
 }
 
-async function linkToken(env, email) {
+async function linkToken(env, email, body) {
   const userId = await sha256Hex("ifinwell:" + email);
-  const r = await plaid(env, "/link/token/create", {
+  const req = {
     client_name: "iFinWell",
     user: { client_user_id: userId },
-    products: ["transactions"],
-    transactions: { days_requested: 90 },
     country_codes: ["US"],
     language: "en"
-  });
+  };
+  if (body && typeof body.sealed === "string") {
+    // "update mode": he signs in to the same bank again to fix a broken link
+    req.access_token = (await openItem(env, body)).access_token;
+  } else {
+    req.products = ["transactions"];
+    req.transactions = { days_requested: 730 }; // longest history Plaid allows (2 years)
+  }
+  const r = await plaid(env, "/link/token/create", req);
   return { link_token: r.link_token, env: plaidEnv(env) };
 }
 
