@@ -650,6 +650,7 @@
     <div class="chart-card"><h4 id="ovCatTrendTitle">Spend by Category — Month by Month</h4><canvas id="ovCatTrendChart" height="220"></canvas><div class="dash-empty" id="ovCatTrendChartEmpty" style="display:none"></div></div>
     <div class="dtable-wrap"><div class="tw-head">Monthly Comparison</div><div id="ovMonthlyTable"></div></div>
     <div class="dtable-wrap"><div class="tw-head" id="ovCatHead">Category Breakdown — All Months</div><div id="ovCategoryTable"></div></div>
+    <div class="dtable-wrap"><div class="tw-head">🔁 Recurring bills</div><div id="ovRecurring"></div></div>
   </div>
 
   <div id="dashNetWorthView" style="display:none">
@@ -789,6 +790,7 @@
     <div id="bankItems"></div>
     <button class="btn btn-export" id="bankConnectBtn" onclick="bankConnect()">Connect a bank or card</button>
     <button class="btn btn-ghost" onclick="bankCheckNow()">Sync now</button>
+    <button class="btn btn-ghost" onclick="bankSignOut()">Sign out of the bank server</button>
     <div class="settings-hint">Read-only: the app can see transactions, never move money. You sign in on your bank's own page. New transactions are added for you with a category; card payments and transfers between your accounts are skipped. Anything that needs a look waits in Dashboard › 🏦 Banks. Your own entries are never changed, and you can still add entries by hand.</div>
   </div>
 
@@ -3403,7 +3405,81 @@ function renderOverview(){
   document.getElementById("ovCategoryTable").innerHTML = catRows.length ? `<table><thead><tr><th>Category</th>${months.map(m=>`<th>${monthLabel(m)}</th>`).join("")}<th>Total</th><th>% of Spend</th></tr></thead><tbody>
     ${catRows.map(r=>`<tr><td><b>${catIcon(r.cat)}${r.cat}</b></td>${r.perMonth.map(v=>`<td>${fmtUSD(v)}</td>`).join("")}<td><b>${fmtUSD(r.total)}</b></td><td>${(r.total/grandTotal*100).toFixed(1)}%</td></tr>`).join("")}
   </tbody></table>` : `<div class="dash-empty">📊 No expenses logged yet</div>`;
+  renderRecurring();
 }
+
+// ===== Recurring bills: found from what he already paid (typed or from the bank) =====
+// A bill is the same payee paid on a steady rhythm (weekly, every 2 weeks, monthly,
+// every 3 months or yearly) for about the same amount. Day-to-day shops are left out.
+const REC_HIDE_KEY = nsKey("iexpense_recurring_hide_v1");
+const REC_SKIP_CATS = new Set(["Groceries","Dining Out","Gas","Shopping","Travel","Transport"]);
+const REC_CADENCES = [
+  {name:"Weekly", days:7, lo:6, hi:8, min:4},
+  {name:"Every 2 weeks", days:14, lo:13, hi:16, min:3},
+  {name:"Monthly", days:30.44, lo:26, hi:35, min:3},
+  {name:"Every 3 months", days:91.3, lo:84, hi:98, min:3},
+  {name:"Yearly", days:365.25, lo:350, hi:380, min:2}
+];
+// "Netflix", "NETFLIX" and "Netflix.com (family)" are one payee; "Amazon Prime" and "Amazon Pay" are two
+function recKey(e){ return String(e.store||"").toLowerCase().replace(/\([^)]*\)/g," ").replace(/[^a-z0-9]+/g," ").trim().split(" ")
+  .filter(w=>w.length>1 && !/^\d+$/.test(w) && !["com","www","inc","llc","co","the","subscription","payment","bill","monthly","autopay"].includes(w)).slice(0,2).join(" "); }
+function recMedian(a){ const b=a.slice().sort((x,y)=>x-y), m=b.length>>1; return b.length%2 ? b[m] : (b[m-1]+b[m])/2; }
+function findRecurring(today){
+  today = today || todayStr();
+  const t0 = Date.parse(today), hide = new Set(bankLoad(REC_HIDE_KEY,[])), groups = Object.create(null);
+  entries.forEach(e=>{
+    if((e.type||"expense")!=="expense" || REC_SKIP_CATS.has(e.category)) return;
+    const d=Date.parse(e.date), amt=Number(e.amount);
+    if(isNaN(d) || !(amt>0) || t0-d > 800*864e5 || d > t0) return;
+    const k=recKey(e); if(!k || hide.has(k)) return;
+    (groups[k]=groups[k]||[]).push({d, amt, e});
+  });
+  const out=[];
+  Object.entries(groups).forEach(([k,list])=>{
+    // one payment per day (a split charge counts once)
+    const byDay=Object.create(null); list.forEach(x=>{ const day=x.e.date; byDay[day]=byDay[day]||{d:x.d, amt:0, e:x.e}; byDay[day].amt+=x.amt; });
+    const pays=Object.values(byDay).sort((a,b)=>a.d-b.d);
+    if(pays.length<2) return;
+    const gaps=pays.slice(1).map((p,i)=>(p.d-pays[i].d)/864e5);
+    // he may skip logging a month: a gap of 2 or 3 rhythms still fits
+    const fitK=(g,c)=>{ for(let k=1;k<=3;k++){ const v=g/k; if(v>=c.lo-c.days*0.15 && v<=c.hi+c.days*0.2) return k; } return 0; };
+    let c=null, best=null;
+    REC_CADENCES.forEach(cd=>{ const ks=gaps.map(g=>fitK(g,cd)), fit=ks.filter(Boolean).length, k1=ks.filter(k=>k===1).length;
+      if(pays.length<cd.min || k1 < Math.max(1, Math.ceil(gaps.length*0.4)) || fit < Math.ceil(gaps.length*0.7)) return;
+      if(!best || k1>best.k1 || (k1===best.k1 && fit>best.fit)) best={cd,k1,fit}; });
+    if(!best) return; c=best.cd;
+    // usual amount = the recent price; power and phone bills move around more
+    const recent=pays.slice(-3).map(p=>p.amt), usual=recMedian(recent), tol=lastCatLoose(pays)?0.6:0.25;
+    if(recent.filter(a=>Math.abs(a-usual)<=Math.max(2, usual*tol)).length < Math.min(2, recent.length)) return;
+    const last=pays[pays.length-1];
+    let next;
+    if(c.name==="Monthly"){ const d=new Date(last.d), day=d.getUTCDate(); const n=new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth()+1, 1));
+      n.setUTCDate(Math.min(day, new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth()+1, 0)).getUTCDate())); next=n.getTime(); }
+    else next=last.d + c.days*864e5;
+    if(t0 - next > c.days*864e5) return; // stopped: a whole rhythm passed with no payment
+    const lastE=last.e;
+    out.push({ key:k, name:String(lastE.store||k), category:lastE.category, cadence:c.name, usual:Math.round(usual*100)/100,
+      monthly:Math.round(usual*30.44/c.days*100)/100, last:lastE.date, next:new Date(next).toISOString().slice(0,10),
+      daysToNext:Math.round((next-t0)/864e5), count:pays.length });
+  });
+  return out.sort((a,b)=>a.daysToNext-b.daysToNext);
+}
+function lastCatLoose(pays){ return ["Utilities/Phone"].includes(pays[pays.length-1].e.category); }
+function renderRecurring(){
+  const box=document.getElementById("ovRecurring"); if(!box) return;
+  const list=findRecurring();
+  if(!list.length){ box.innerHTML='<div class="dash-empty">🔁 No regular bills found yet. They show up after a payee is paid on a steady rhythm a few times.</div>'; return; }
+  const total=list.reduce((s,r)=>s+r.monthly,0);
+  const when=r=>r.daysToNext<0 ? `<span style="color:var(--amber)">not seen yet (was due ${escH(r.next)})</span>` : r.daysToNext<=7 ? `<b style="color:var(--amber)">due ${r.daysToNext===0?"today":"in "+r.daysToNext+" day"+(r.daysToNext===1?"":"s")}</b>` : escH(r.next);
+  box.innerHTML = `<div class="cards" style="margin:0 0 10px"><div class="card"><div class="card-label">Regular bills a month</div><div class="card-value">${fmtUSD(total)}</div></div>
+    <div class="card"><div class="card-label">Due in the next 7 days</div><div class="card-value">${list.filter(r=>r.daysToNext>=0&&r.daysToNext<=7).length}</div></div></div>
+    <table><thead><tr><th>Bill</th><th>How often</th><th>Usual</th><th>Next</th><th></th></tr></thead><tbody>
+    ${list.map(r=>`<tr><td><b>${catIcon(r.category)}${escH(r.name)}</b></td><td>${escH(r.cadence)}</td><td>${fmtUSD(r.usual)}</td><td>${when(r)}</td>
+      <td><button class="row-del" title="Not a bill" aria-label="Not a bill" data-k="${escH(r.key)}" onclick="recHide(this.dataset.k)">✕</button></td></tr>`).join("")}
+    </tbody></table>${bankLoad(REC_HIDE_KEY,[]).length?`<button class="btn btn-ghost" style="width:auto;margin-top:8px" onclick="recUnhide()">Show hidden bills again</button>`:""}`;
+}
+function recHide(k){ const h=bankLoad(REC_HIDE_KEY,[]); if(!h.includes(k)) h.push(k); bankSave(REC_HIDE_KEY,h); renderRecurring(); toast("Hidden from bills"); }
+function recUnhide(){ bankSave(REC_HIDE_KEY,[]); renderRecurring(); }
 
 function renderMonthlyDetail(){
   renderCatTrend("mon");
@@ -3507,6 +3583,8 @@ async function bankApi(path, body){
   if(!r.ok) throw new Error(d.error||("Error "+r.status));
   return d;
 }
+// ends the Cloudflare sign-in on this device; the bank links stay saved
+function bankSignOut(){ if(confirm("Sign out? You'll need the email code to use bank features again.")) location.href="/cdn-cgi/access/logout"; }
 async function bankInit(){
   try{
     const r = await fetch("/api/health",{credentials:"same-origin"});

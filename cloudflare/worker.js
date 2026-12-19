@@ -15,6 +15,18 @@
 //   ACCESS_TEAM_DOMAIN (e.g. https://yourteam.cloudflareaccess.com), ACCESS_AUD
 // Plain variable (wrangler.toml): PLAID_ENV = "sandbox" | "production"
 
+const MAX_BODY = 64 * 1024;
+const ITEM_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
+
+// Light per-instance limit so a stuck page or a stolen session can't hammer Plaid.
+const hits = new Map();
+function tooMany(key, limit = 60, windowMs = 60e3) {
+  const now = Date.now(), list = (hits.get(key) || []).filter(t => now - t < windowMs);
+  list.push(now); hits.set(key, list);
+  if (hits.size > 1000) hits.clear();
+  return list.length > limit;
+}
+
 const PLAID_HOSTS = { sandbox: "https://sandbox.plaid.com", production: "https://production.plaid.com" };
 
 export default {
@@ -27,11 +39,17 @@ export default {
       const who = await checkAccess(request, env);
       if (!who.ok) return json({ error: who.error }, who.status);
       if (request.method !== "POST") return json({ error: "POST only" }, 405);
+      if (tooMany(who.email) || (url.pathname === "/api/sync" && tooMany(who.email + "|sync", 6))) return json({ error: "Too many requests, try again in a minute" }, 429);
       // only the app's own page may call these (blocks cross-site form posts)
       const origin = request.headers.get("Origin");
       if ((origin && origin !== url.origin) || !(request.headers.get("Content-Type") || "").startsWith("application/json")) return json({ error: "Not allowed" }, 403);
       if (!(env.PLAID_CLIENT_ID && env.PLAID_SECRET && env.TOKEN_KEY)) return json({ error: "Plaid keys are not set on the server yet" }, 503);
-      const body = await request.json().catch(() => ({}));
+      // small JSON bodies only
+      if (Number(request.headers.get("Content-Length") || 0) > MAX_BODY) return json({ error: "Request too large" }, 413);
+      const text = await request.text();
+      if (text.length > MAX_BODY) return json({ error: "Request too large" }, 413);
+      let body; try { body = text ? JSON.parse(text) : {}; } catch (e) { return json({ error: "Bad request" }, 400); }
+      if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Bad request" }, 400);
       switch (url.pathname) {
         case "/api/link-token": return json(await linkToken(env, who.email, body));
         case "/api/exchange": return json(await exchange(env, body));
@@ -86,7 +104,7 @@ async function linkToken(env, email, body) {
 }
 
 async function exchange(env, body) {
-  if (typeof body.public_token !== "string") throw bad("public_token missing");
+  if (typeof body.public_token !== "string" || body.public_token.length > 200) throw bad("public_token missing");
   const r = await plaid(env, "/item/public_token/exchange", { public_token: body.public_token });
   const acc = await plaid(env, "/accounts/get", { access_token: r.access_token });
   const accounts = (acc.accounts || []).map(slimAccount);
@@ -95,10 +113,14 @@ async function exchange(env, body) {
 }
 
 async function openItem(env, it) {
-  if (!it || typeof it.sealed !== "string") throw bad("bank link missing");
+  if (!it || typeof it.sealed !== "string" || it.sealed.length > 2000) throw bad("bank link missing");
+  if (it.item_id != null && !(typeof it.item_id === "string" && ITEM_ID_RE.test(it.item_id))) throw bad("bank link damaged");
   const plain = await unseal(env, it.sealed);
   const cut = plain.lastIndexOf("|");
-  return { access_token: plain.slice(0, cut), item_id: plain.slice(cut + 1) };
+  const out = { access_token: plain.slice(0, cut), item_id: plain.slice(cut + 1) };
+  // the sealed token must belong to the bank the app says it is
+  if (it.item_id && it.item_id !== out.item_id) throw bad("bank link damaged");
+  return out;
 }
 
 // Pull new transactions for each connected bank since its last cursor.
@@ -108,7 +130,7 @@ async function sync(env, body) {
   for (const it of items) {
     try {
       const { access_token, item_id } = await openItem(env, it);
-      let cursor = typeof it.cursor === "string" && it.cursor ? it.cursor : undefined;
+      let cursor = typeof it.cursor === "string" && it.cursor && it.cursor.length <= 4096 ? it.cursor : undefined;
       const added = [], modified = [], removed = [];
       for (let page = 0; page < 20; page++) {
         const r = await plaid(env, "/transactions/sync", { access_token, cursor, count: 250 });
@@ -122,7 +144,7 @@ async function sync(env, body) {
       try { accounts = ((await plaid(env, "/accounts/get", { access_token })).accounts || []).map(slimAccount); } catch (e) { accounts = undefined; }
       out.push({ item_id, cursor: cursor || "", added, modified, removed, accounts });
     } catch (err) {
-      out.push({ item_id: it && it.item_id, error: err.publicMessage || "Could not read this bank", code: err.plaidCode || "" });
+      out.push({ item_id: it && typeof it.item_id === "string" && ITEM_ID_RE.test(it.item_id) ? it.item_id : "", error: err.publicMessage || "Could not read this bank", code: err.plaidCode || "" });
     }
   }
   return { results: out };
@@ -189,6 +211,7 @@ async function checkAccess(request, env) {
     const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, unb64u(s), new TextEncoder().encode(h + "." + p));
     const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
     const now = Date.now() / 1000;
+    if (claims.type && claims.type !== "app") throw 0;
     if (!valid || !aud.includes(env.ACCESS_AUD) || claims.iss !== team || !(claims.exp > now) || (claims.nbf && claims.nbf > now + 60)) throw 0;
     const email = String(claims.email || "").toLowerCase();
     if (email !== String(env.ALLOWED_EMAIL).trim().toLowerCase()) return { ok: false, status: 403, error: "This account isn't allowed" };
@@ -207,6 +230,22 @@ async function accessKeys(team, force) {
 }
 
 // ---------- helpers ----------
+// What the page may load: its own files, Plaid Link, Google Fonts, and the
+// only outside services it talks to (GitHub sync, exchange rates, Plaid).
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://cdn.plaid.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data: blob:",
+  "connect-src 'self' https://api.github.com https://api.frankfurter.dev https://*.plaid.com",
+  "frame-src https://cdn.plaid.com https://*.plaid.com",
+  "worker-src 'self' blob:",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "object-src 'none'"
+].join("; ");
 function bad(msg) { const e = new Error(msg); e.status = 400; e.publicMessage = msg; return e; }
 function json(obj, status = 200) {
   return withHeaders(new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }));
@@ -216,6 +255,10 @@ function withHeaders(res) {
   r.headers.set("X-Content-Type-Options", "nosniff");
   r.headers.set("Referrer-Policy", "no-referrer");
   r.headers.set("X-Frame-Options", "DENY");
+  r.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  r.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()");
+  r.headers.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  r.headers.set("Content-Security-Policy", CSP);
   return r;
 }
 async function sha256Hex(s) {
