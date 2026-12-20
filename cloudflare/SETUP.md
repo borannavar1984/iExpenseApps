@@ -7,13 +7,13 @@ them into chat, email or this repo.
 ## 1. Cloudflare: create the Worker from this repo
 1. Sign in to dash.cloudflare.com (free account).
 2. Workers & Pages > Create > Import a repository > connect GitHub > pick **iExpenseApps**.
-3. Set: Project name **ifinwell-bank**, Git branch **bank-link**, Root directory **cloudflare**.
+3. Set: Project name **ifinwell** (renamed from ifinwell-bank on Dec 20, 2026), Git branch **bank-link**, Root directory **cloudflare**.
    Leave Build command empty and Deploy command as `npx wrangler deploy`. Deploy.
    (The import screen may not offer a branch. If so, set Path to `/cloudflare`, deploy,
    then Settings > Builds > Production branch > **bank-link** and save.)
 
 ## 2. Turn on sign-in (only your email gets in)
-1. Open the ifinwell-bank Worker > Settings > Domains & Routes.
+1. Open the ifinwell Worker > Settings > Domains & Routes.
 2. Next to the workers.dev address, click **Enable Cloudflare Access**.
 3. The box that opens shows an **AUD** tag and a **team domain** (https://...cloudflareaccess.com). Keep it open for step 3.
 4. Under Manage Cloudflare Access, make sure the allowed email is yours.

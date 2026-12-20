@@ -1,5 +1,5 @@
 # iFinWell bank-link experiment (Plaid Sandbox). Deployed from the bank-link branch.
-name = "ifinwell-bank"
+name = "ifinwell"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 # Only the main address answers: no per-version preview links (fewer ways in)
